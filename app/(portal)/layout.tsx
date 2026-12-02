@@ -184,6 +184,7 @@ const ALL_NAV: NavItem[] = [
   { href: '/cca/crops',          label: 'Crop Cycle Advisories',    Icon: IconAdvisory,     group: 'CCA' },
   { href: '/cha/problems',       label: 'Problem Groups',           Icon: IconCHA,          group: 'CHA' },
   { href: '/cha/sp/crops',       label: 'Specific Problems',        Icon: IconCHA,          group: 'CHA' },
+  { href: '/advisory-library',   label: 'Advisory Library',         Icon: IconCHA,          group: 'CHA' },
   { href: '/qa/crops',           label: 'Q&A',                      Icon: IconCHA,          group: 'QA' },
   // 2026-10-10 — Custom Parameters review surface. SEs author
   // per-client Custom P/V inside the Set Signature modal of a
@@ -254,7 +255,7 @@ const ROLE_NAV: Record<string, string[]> = {
   // without the privilege sees the link but every action will 403
   // with `seed_data_or_ca_only` and a helpful message via Batch W-2
   // error surfacing.
-  SUBJECT_EXPERT:   ['/dashboard', '/cca/crops', '/cha/problems', '/cha/sp/crops', '/qa/crops', '/custom-parameters', '/soil-nutrient/products', '/soil-nutrient/soil-range-templates', '/soil-nutrient/mock', '/seed'],
+  SUBJECT_EXPERT:   ['/dashboard', '/cca/crops', '/cha/problems', '/cha/sp/crops', '/advisory-library', '/qa/crops', '/custom-parameters', '/soil-nutrient/products', '/soil-nutrient/soil-range-templates', '/soil-nutrient/mock', '/seed'],
   FIELD_MANAGER:    ['/dashboard', '/field-manager'],
   // CLIENT_RM gets Alerts + Farmer Support (2026-11-10). Farmer
   // Support is the richer CRM-style home for the role; Alerts stays
