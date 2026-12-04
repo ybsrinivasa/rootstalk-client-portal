@@ -310,9 +310,23 @@ function PracticeRow({ p }: { p: LibraryPractice }) {
           )}
         </>
       )}
-      {p.cosh_match_notes && (
-        <div className="mt-1 text-[11px] text-amber-700">⚠ {p.cosh_match_notes}</div>
-      )}
+      {(() => {
+        // The normaliser packs per-column match results into one
+        // pipe-separated string ("Common Name: matched | Application
+        // Method: matched | ..."). Only surface entries that aren't
+        // ": matched" — hide the ⚠ line entirely when everything matched.
+        const notes = p.cosh_match_notes
+        if (!notes) return null
+        const issues = notes.split('|')
+          .map(s => s.trim())
+          .filter(s => s && !/:\s*matched$/i.test(s))
+        if (issues.length === 0) return null
+        return (
+          <div className="mt-1 text-[11px] text-amber-700">
+            ⚠ {issues.join(' | ')}
+          </div>
+        )
+      })()}
     </div>
   )
 }
