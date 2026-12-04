@@ -231,11 +231,13 @@ export default function AdvisoryLibraryPage() {
         </SelectionContext.Provider>
       )}
 
-      {showPreview && library && (
+      {showPreview && library && clientId && (
         <PreviewPanel
           library={library}
           selectedIds={selected}
+          clientId={clientId}
           onClose={() => setShowPreview(false)}
+          onComposed={clearSelection}
         />
       )}
     </div>
@@ -352,11 +354,32 @@ function l0Tint(l0: string | null) {
 
 // ─── Preview panel ───────────────────────────────────────────────────
 
-function PreviewPanel({ library, selectedIds, onClose }: {
+interface ComposeResult {
+  created: {
+    sp_id: string
+    problem_name: string
+    problem_cosh_id: string
+    timeline_count: number
+    practice_count: number
+  }[]
+  unresolved_problems: string[]
+  totals: {
+    recommendations: number
+    timelines: number
+    practices: number
+  }
+}
+
+function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
   library: LibraryPayload
   selectedIds: Set<string>
+  clientId: string
   onClose: () => void
+  onComposed: () => void
 }) {
+  const [submitting, setSubmitting] = useState(false)
+  const [result, setResult] = useState<ComposeResult | null>(null)
+  const [error, setError] = useState<string | null>(null)
   // Walk the library, keep only selected rows, re-group by Problem →
   // Stage → Timeline → Practices. This matches the structure we'll
   // write to SpRecommendation + Timelines in Slice 5, so the user
@@ -388,17 +411,103 @@ function PreviewPanel({ library, selectedIds, onClose }: {
     return { problems, totalRows: rows.length }
   }, [library, selectedIds])
 
-  function handleConfirm() {
-    // Slice 5 placeholder. The payload shape we'll POST becomes:
-    //   { crop_cosh_id, problem_name, stages: [{stage, timings:
-    //     [{timing, practice_ids: [...]}]}] } per problem.
-    // For now, log and alert so the user can verify selection intent.
-    const payload = buildPayload(library, selectedIds)
-    console.log('[AdvisoryLibrary] Confirm → payload:', payload)
-    alert(
-      `Preview only (Slice 4).\n\nSelected ${grouped.totalRows} practice${grouped.totalRows === 1 ? '' : 's'} `
-      + `across ${Object.keys(grouped.problems).length} problem${Object.keys(grouped.problems).length === 1 ? '' : 's'}.\n\n`
-      + `Writing to SpRecommendation lands in the next release.`
+  async function handleConfirm() {
+    setSubmitting(true)
+    setError(null)
+    try {
+      const problems = buildPayload(library, selectedIds)
+      const { data } = await api.post<ComposeResult>(
+        `/client/${clientId}/advisory-library/compose`,
+        { crop_cosh_id: library.crop.cosh_id, problems },
+      )
+      setResult(data)
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Compose failed. Check the console.'
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  // After a successful compose, render the success state instead of
+  // the preview — dismissing it closes the panel AND clears the
+  // selection in the parent (onComposed callback).
+  if (result) {
+    const anyUnresolved = result.unresolved_problems.length > 0
+    return (
+      <div
+        className="fixed inset-0 bg-slate-900/50 z-40 flex items-end md:items-center justify-center p-4"
+        onClick={() => { onComposed(); onClose() }}>
+        <div
+          className="bg-white rounded-xl max-w-xl w-full max-h-[85vh] overflow-y-auto"
+          onClick={e => e.stopPropagation()}>
+          <div className="px-5 py-4 border-b border-slate-200">
+            <h3 className="text-base font-semibold text-slate-900">
+              {result.totals.recommendations > 0
+                ? '✓ Recommendation drafts created'
+                : 'Nothing was created'}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {result.totals.recommendations} draft recommendation{result.totals.recommendations === 1 ? '' : 's'}
+              {' · '}
+              {result.totals.timelines} timeline{result.totals.timelines === 1 ? '' : 's'}
+              {' · '}
+              {result.totals.practices} practice{result.totals.practices === 1 ? '' : 's'}
+            </p>
+          </div>
+          <div className="p-5 space-y-4">
+            {result.created.length > 0 && (
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">
+                  Created
+                </h4>
+                <ul className="text-sm text-slate-700 space-y-1">
+                  {result.created.map(c => (
+                    <li key={c.sp_id} className="flex items-center justify-between gap-3">
+                      <span className="font-medium text-slate-900">{c.problem_name}</span>
+                      <span className="text-xs text-slate-500">
+                        {c.timeline_count} tl · {c.practice_count} pr
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-3 text-xs text-slate-500">
+                  Find them under <span className="font-medium">CHA · Specific Problems</span> as DRAFTs.
+                </p>
+              </div>
+            )}
+            {anyUnresolved && (
+              <div className="bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-amber-800 mb-1">
+                  Not created — problem not in Cosh
+                </h4>
+                <ul className="text-sm text-amber-900 list-disc list-outside pl-5 space-y-0.5">
+                  {result.unresolved_problems.map(p => (
+                    <li key={p}>{p}</li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs text-amber-700">
+                  These problems don&apos;t match a &quot;{library.crop.name_en} - X&quot; entry in the Cosh
+                  biological_names catalog. Add them to Cosh (or rename in the uploaded doc) and re-try.
+                </p>
+              </div>
+            )}
+          </div>
+          <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3 flex items-center justify-end">
+            <button
+              onClick={() => { onComposed(); onClose() }}
+              className="text-sm bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium px-4 py-1.5 rounded-md">
+              Done
+            </button>
+          </div>
+        </div>
+      </div>
     )
   }
 
@@ -462,17 +571,24 @@ function PreviewPanel({ library, selectedIds, onClose }: {
           ))}
         </div>
 
-        <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3 flex items-center justify-end gap-3">
-          <button
-            onClick={onClose}
-            className="text-sm text-slate-600 hover:text-slate-900 px-3 py-1.5">
-            Back
-          </button>
-          <button
-            onClick={handleConfirm}
-            className="text-sm bg-emerald-600 hover:bg-emerald-700 text-white font-medium px-4 py-1.5 rounded-md">
-            Confirm
-          </button>
+        <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3 flex items-center justify-between gap-3">
+          <div className="text-xs text-red-600">
+            {error && `✗ ${error}`}
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={onClose}
+              disabled={submitting}
+              className="text-sm text-slate-600 hover:text-slate-900 px-3 py-1.5 disabled:opacity-50">
+              Back
+            </button>
+            <button
+              onClick={handleConfirm}
+              disabled={submitting}
+              className="text-sm bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium px-4 py-1.5 rounded-md">
+              {submitting ? 'Creating…' : 'Confirm'}
+            </button>
+          </div>
         </div>
       </div>
     </div>
