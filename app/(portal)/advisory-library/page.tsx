@@ -1,7 +1,20 @@
 'use client'
-import { useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import api from '@/lib/api'
 import { getClient } from '@/lib/auth'
+
+// Avoid prop-drilling through 3 render layers (ProblemCard →
+// StageBlock → TimingBlock → PracticeRow). Only PracticeRow + the
+// preview reader need the selection; Context is tidier here than
+// threading props.
+interface SelectionCtx {
+  selected: Set<string>
+  togglePractice: (id: string) => void
+}
+const SelectionContext = createContext<SelectionCtx>({
+  selected: new Set(),
+  togglePractice: () => {},
+})
 
 // Advisory Library (Phase 2 Slice 3, 2026-12-02)
 // Read-only browser of the SA-published crop-health advisory library.
@@ -50,6 +63,14 @@ export default function AdvisoryLibraryPage() {
   // Expanded problem accordion state.
   const [openProblems, setOpenProblems] = useState<Set<string>>(new Set())
 
+  // Per-practice selection state. Set of practice ids the SE has
+  // ticked for inclusion in a (future) SpRecommendation. Scoped
+  // to the currently-shown crop — switching crops clears it
+  // (with confirm if non-empty). Slice 5 will wire the Confirm
+  // step to the actual write path.
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [showPreview, setShowPreview] = useState(false)
+
   useEffect(() => {
     if (!clientId) return
     api.get<CropRef[]>(`/client/${clientId}/advisory-library/crops`)
@@ -61,10 +82,34 @@ export default function AdvisoryLibraryPage() {
     if (!clientId || !cropId) { setLibrary(null); return }
     setLibLoading(true)
     setOpenProblems(new Set())
+    setSelected(new Set())
     api.get<LibraryPayload>(`/client/${clientId}/advisory-library/${cropId}`)
       .then(r => setLibrary(r.data))
       .finally(() => setLibLoading(false))
   }, [clientId, cropId])
+
+  function handleCropChange(nextId: string) {
+    if (selected.size > 0 && nextId !== cropId) {
+      if (!window.confirm(
+        `You have ${selected.size} practice${selected.size === 1 ? '' : 's'} `
+        + `selected. Switching crop will clear the selection. Continue?`
+      )) return
+    }
+    setCropId(nextId)
+  }
+
+  function togglePractice(id: string) {
+    setSelected(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function clearSelection() {
+    setSelected(new Set())
+  }
 
   const totals = useMemo(() => {
     if (!library) return { problems: 0, practices: 0 }
@@ -99,8 +144,8 @@ export default function AdvisoryLibraryPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Advisory Library</h1>
         <p className="text-slate-500 text-sm mt-0.5">
-          SA-curated practices per problem. Pick a crop to browse.
-          Selection + Add-to-recommendation lands in a future release.
+          SA-curated practices per problem. Pick a crop, tick the
+          practices you want, then Add to recommendation.
         </p>
       </div>
 
@@ -110,7 +155,7 @@ export default function AdvisoryLibraryPage() {
             <span className="text-xs font-medium text-slate-700">Crop</span>
             <select
               value={cropId}
-              onChange={e => setCropId(e.target.value)}
+              onChange={e => handleCropChange(e.target.value)}
               disabled={cropsLoading || crops.length === 0}
               className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
               <option value="">
@@ -147,16 +192,51 @@ export default function AdvisoryLibraryPage() {
       )}
 
       {library && !libLoading && library.problems.length > 0 && (
-        <div className="space-y-3">
-          {library.problems.map(p => (
-            <ProblemCard
-              key={p.name}
-              problem={p}
-              open={openProblems.has(p.name)}
-              onToggle={() => toggleProblem(p.name)}
-            />
-          ))}
-        </div>
+        <SelectionContext.Provider value={{ selected, togglePractice }}>
+          {/* Sticky selection action bar — scrolls with the user so
+              the "Add to recommendation" CTA is always one click
+              away no matter how deep they are in the Problem
+              accordion. */}
+          {selected.size > 0 && (
+            <div className="sticky top-2 z-10 bg-emerald-600 text-white rounded-xl px-4 py-2.5 flex items-center justify-between shadow">
+              <div className="text-sm">
+                <span className="font-semibold">{selected.size}</span>
+                {' '}practice{selected.size === 1 ? '' : 's'} selected
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={clearSelection}
+                  className="text-xs text-emerald-100 hover:text-white underline">
+                  Clear
+                </button>
+                <button
+                  onClick={() => setShowPreview(true)}
+                  className="text-xs bg-white text-emerald-700 hover:bg-emerald-50 font-medium px-3 py-1.5 rounded">
+                  Add to recommendation →
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {library.problems.map(p => (
+              <ProblemCard
+                key={p.name}
+                problem={p}
+                open={openProblems.has(p.name)}
+                onToggle={() => toggleProblem(p.name)}
+              />
+            ))}
+          </div>
+        </SelectionContext.Provider>
+      )}
+
+      {showPreview && library && (
+        <PreviewPanel
+          library={library}
+          selectedIds={selected}
+          onClose={() => setShowPreview(false)}
+        />
       )}
     </div>
   )
@@ -270,10 +350,182 @@ function l0Tint(l0: string | null) {
   return 'bg-white border-slate-200'
 }
 
+// ─── Preview panel ───────────────────────────────────────────────────
+
+function PreviewPanel({ library, selectedIds, onClose }: {
+  library: LibraryPayload
+  selectedIds: Set<string>
+  onClose: () => void
+}) {
+  // Walk the library, keep only selected rows, re-group by Problem →
+  // Stage → Timeline → Practices. This matches the structure we'll
+  // write to SpRecommendation + Timelines in Slice 5, so the user
+  // sees the exact shape of what will be created.
+  const grouped = useMemo(() => {
+    type Row = { problem: string; stage: string; timing: string; p: LibraryPractice }
+    const rows: Row[] = []
+    for (const pr of library.problems) {
+      for (const s of pr.stages) {
+        for (const t of s.timings) {
+          for (const pp of t.practices) {
+            if (selectedIds.has(pp.id)) {
+              rows.push({ problem: pr.name, stage: s.stage, timing: t.timing, p: pp })
+            }
+          }
+        }
+      }
+    }
+    // Problem → Stage → Timing nested object, preserving the source
+    // ordering (SELECT in the backend already sorts by stage
+    // life-cycle + timing numeric prefix within each problem).
+    const problems: Record<string, Record<string, Record<string, LibraryPractice[]>>> = {}
+    for (const r of rows) {
+      const p = problems[r.problem] ||= {}
+      const s = p[r.stage] ||= {}
+      const t = s[r.timing] ||= []
+      t.push(r.p)
+    }
+    return { problems, totalRows: rows.length }
+  }, [library, selectedIds])
+
+  function handleConfirm() {
+    // Slice 5 placeholder. The payload shape we'll POST becomes:
+    //   { crop_cosh_id, problem_name, stages: [{stage, timings:
+    //     [{timing, practice_ids: [...]}]}] } per problem.
+    // For now, log and alert so the user can verify selection intent.
+    const payload = buildPayload(library, selectedIds)
+    console.log('[AdvisoryLibrary] Confirm → payload:', payload)
+    alert(
+      `Preview only (Slice 4).\n\nSelected ${grouped.totalRows} practice${grouped.totalRows === 1 ? '' : 's'} `
+      + `across ${Object.keys(grouped.problems).length} problem${Object.keys(grouped.problems).length === 1 ? '' : 's'}.\n\n`
+      + `Writing to SpRecommendation lands in the next release.`
+    )
+  }
+
+  return (
+    <div
+      className="fixed inset-0 bg-slate-900/50 z-40 flex items-end md:items-center justify-center p-4"
+      onClick={onClose}>
+      <div
+        className="bg-white rounded-xl max-w-3xl w-full max-h-[85vh] overflow-y-auto"
+        onClick={e => e.stopPropagation()}>
+        <div className="sticky top-0 bg-white px-5 py-3 border-b border-slate-200 flex items-center justify-between z-10">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">Add to recommendation — preview</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {grouped.totalRows} selected · {library.crop.name_en}
+            </p>
+          </div>
+          <button onClick={onClose} className="text-slate-500 hover:text-slate-800">✕</button>
+        </div>
+
+        <div className="p-5 space-y-5">
+          {Object.entries(grouped.problems).map(([problem, stages]) => (
+            <div key={problem}>
+              <h4 className="text-sm font-semibold text-slate-900 mb-2">{problem}</h4>
+              <div className="space-y-3 pl-2 border-l-2 border-slate-100">
+                {Object.entries(stages).map(([stage, timings]) => (
+                  <div key={stage}>
+                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                      {stage}
+                    </div>
+                    <div className="space-y-2 pl-3">
+                      {Object.entries(timings).map(([timing, practices]) => (
+                        <div key={timing}>
+                          <div className="text-xs font-medium text-slate-600 mb-1">{timing}</div>
+                          <ul className="text-xs text-slate-700 space-y-0.5 pl-3 list-disc list-outside marker:text-slate-300">
+                            {practices.map(pr => (
+                              <li key={pr.id}>
+                                {pr.l0 === 'General Information'
+                                  ? (pr.general_information || '(no text)')
+                                  : (
+                                    <>
+                                      <span className="font-medium">{pr.common_name_of_input || '(no name)'}</span>
+                                      {(pr.dosage_qty || pr.dosage_unit) && (
+                                        <span className="text-slate-500"> · {pr.dosage_qty}{pr.dosage_unit ? ` ${pr.dosage_unit}` : ''}</span>
+                                      )}
+                                      {pr.application_method && (
+                                        <span className="text-slate-500"> · {pr.application_method}</span>
+                                      )}
+                                    </>
+                                  )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3 flex items-center justify-end gap-3">
+          <button
+            onClick={onClose}
+            className="text-sm text-slate-600 hover:text-slate-900 px-3 py-1.5">
+            Back
+          </button>
+          <button
+            onClick={handleConfirm}
+            className="text-sm bg-emerald-600 hover:bg-emerald-700 text-white font-medium px-4 py-1.5 rounded-md">
+            Confirm
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface PayloadPerProblem {
+  crop_cosh_id: string
+  problem_name: string
+  stages: {
+    stage: string
+    timings: { timing: string; practice_ids: string[] }[]
+  }[]
+}
+
+function buildPayload(library: LibraryPayload, selectedIds: Set<string>): PayloadPerProblem[] {
+  const out: PayloadPerProblem[] = []
+  for (const problem of library.problems) {
+    const stages: PayloadPerProblem['stages'] = []
+    for (const stage of problem.stages) {
+      const timings: { timing: string; practice_ids: string[] }[] = []
+      for (const timing of stage.timings) {
+        const ids = timing.practices.filter(p => selectedIds.has(p.id)).map(p => p.id)
+        if (ids.length > 0) timings.push({ timing: timing.timing, practice_ids: ids })
+      }
+      if (timings.length > 0) stages.push({ stage: stage.stage, timings })
+    }
+    if (stages.length > 0) {
+      out.push({
+        crop_cosh_id: library.crop.cosh_id,
+        problem_name: problem.name,
+        stages,
+      })
+    }
+  }
+  return out
+}
+
 function PracticeRow({ p }: { p: LibraryPractice }) {
   const isInfo = p.l0 === 'General Information'
+  const { selected, togglePractice } = useContext(SelectionContext)
+  const isChecked = selected.has(p.id)
+  const ringClass = isChecked ? 'ring-2 ring-emerald-500' : ''
   return (
-    <div className={`border ${l0Tint(p.l0)} rounded-md px-3 py-2`}>
+    <div className={`border ${l0Tint(p.l0)} ${ringClass} rounded-md px-3 py-2 flex gap-2`}>
+      <input
+        type="checkbox"
+        checked={isChecked}
+        onChange={() => togglePractice(p.id)}
+        className="mt-1 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+        aria-label="Select practice"
+      />
+      <div className="flex-1 min-w-0">
       <div className="flex items-start gap-2 flex-wrap text-xs">
         {p.l0 && (
           <span className="font-mono text-[10px] uppercase tracking-wide text-slate-500 shrink-0 pt-0.5">
@@ -327,6 +579,7 @@ function PracticeRow({ p }: { p: LibraryPractice }) {
           </div>
         )
       })()}
+      </div>
     </div>
   )
 }
