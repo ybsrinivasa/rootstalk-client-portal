@@ -10,10 +10,15 @@ import { getClient } from '@/lib/auth'
 interface SelectionCtx {
   selected: Set<string>
   togglePractice: (id: string) => void
+  // Batch toggle for OR/AND groups: if any in the set are already
+  // selected we DESELECT all; otherwise we SELECT all. Handles
+  // the indeterminate case by resolving to "all-in" state.
+  toggleGroup: (ids: string[]) => void
 }
 const SelectionContext = createContext<SelectionCtx>({
   selected: new Set(),
   togglePractice: () => {},
+  toggleGroup: () => {},
 })
 
 // Advisory Library (Phase 2 Slice 3, 2026-12-02)
@@ -107,6 +112,21 @@ export default function AdvisoryLibraryPage() {
     })
   }
 
+  function toggleGroup(ids: string[]) {
+    setSelected(prev => {
+      const next = new Set(prev)
+      // If ALL members are already selected → deselect all.
+      // Otherwise (none or some) → select all.
+      const allIn = ids.every(id => next.has(id))
+      if (allIn) {
+        for (const id of ids) next.delete(id)
+      } else {
+        for (const id of ids) next.add(id)
+      }
+      return next
+    })
+  }
+
   function clearSelection() {
     setSelected(new Set())
   }
@@ -192,7 +212,7 @@ export default function AdvisoryLibraryPage() {
       )}
 
       {library && !libLoading && library.problems.length > 0 && (
-        <SelectionContext.Provider value={{ selected, togglePractice }}>
+        <SelectionContext.Provider value={{ selected, togglePractice, toggleGroup }}>
           {/* Sticky selection action bar — scrolls with the user so
               the "Add to recommendation" CTA is always one click
               away no matter how deep they are in the Problem
@@ -297,9 +317,13 @@ function StageBlock({ stage }: { stage: LibraryStage }) {
 }
 
 function TimingBlock({ timing }: { timing: LibraryTiming }) {
-  // Group practices by OR run for visual bracketing. A run of
-  // consecutive non-zero OR values forms one "pick one of these"
-  // alternative group. Standalone (OR=0) practices sit on their own.
+  // Group practices by OR run for visual bracketing + selection.
+  // A run of consecutive non-zero OR values forms one "pick one of
+  // these" alternative group — ONE checkbox at the group level
+  // (user call 2026-12-04: picking a group is one decision). An
+  // AND group (unusual — practices that must be applied together,
+  // sometimes nested inside an OR) also gets the group-level
+  // treatment via its OR containment.
   const groups = useMemo(() => {
     const out: { kind: 'or_group' | 'standalone'; items: LibraryPractice[] }[] = []
     let current: LibraryPractice[] = []
@@ -326,18 +350,43 @@ function TimingBlock({ timing }: { timing: LibraryTiming }) {
       <div className="space-y-2">
         {groups.map((g, i) => (
           g.kind === 'or_group' ? (
-            <div key={i} className="border-l-2 border-sky-300 pl-3 py-1 bg-sky-50/50 rounded-r">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-700 mb-1">
-                OR — pick one
-              </div>
-              <div className="space-y-1.5">
-                {g.items.map(pr => <PracticeRow key={pr.id} p={pr} />)}
-              </div>
-            </div>
+            <OrGroupBlock key={i} items={g.items} />
           ) : (
-            <PracticeRow key={g.items[0].id} p={g.items[0]} />
+            <PracticeRow key={g.items[0].id} p={g.items[0]} showCheckbox={true} />
           )
         ))}
+      </div>
+    </div>
+  )
+}
+
+function OrGroupBlock({ items }: { items: LibraryPractice[] }) {
+  const { selected, toggleGroup } = useContext(SelectionContext)
+  const allIn = items.every(p => selected.has(p.id))
+  const someIn = items.some(p => selected.has(p.id))
+  const ringClass = allIn ? 'ring-2 ring-emerald-500' : ''
+  const ids = items.map(p => p.id)
+  return (
+    <div className={`border-l-2 border-sky-300 pl-3 py-1.5 pr-2 bg-sky-50/50 rounded-r ${ringClass}`}>
+      <div className="flex items-start gap-2">
+        <input
+          type="checkbox"
+          checked={allIn}
+          // Indeterminate state via a ref callback: React's checked prop
+          // doesn't cover the tri-state visually, so we set the DOM flag.
+          ref={el => { if (el) el.indeterminate = someIn && !allIn }}
+          onChange={() => toggleGroup(ids)}
+          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+          aria-label="Select OR group"
+        />
+        <div className="flex-1 min-w-0">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-700 mb-1">
+            OR — pick one
+          </div>
+          <div className="space-y-1.5">
+            {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false} />)}
+          </div>
+        </div>
       </div>
     </div>
   )
@@ -380,35 +429,59 @@ function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<ComposeResult | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // Walk the library, keep only selected rows, re-group by Problem →
-  // Stage → Timeline → Practices. This matches the structure we'll
-  // write to SpRecommendation + Timelines in Slice 5, so the user
-  // sees the exact shape of what will be created.
+  // Mirror the backend composer's collapse+dedup so the preview
+  // shows exactly what will be created (not what was raw-selected).
+  // Groups by Problem → Timing (no stage), dedups practices by the
+  // same signature the composer uses:
+  //   (L2.lower, common_name.lower, dosage_qty, dosage_unit,
+  //    L0, general_information.lower)
+  // First-stage-wins when the same practice appears in multiple
+  // stages at the same timing. Records the contributing stages per
+  // merged row so we can surface "merged from SEEDLING + VEGETATIVE".
   const grouped = useMemo(() => {
-    type Row = { problem: string; stage: string; timing: string; p: LibraryPractice }
-    const rows: Row[] = []
+    type MergedPractice = { p: LibraryPractice; from_stages: string[] }
+
+    function sigOf(p: LibraryPractice): string {
+      return [
+        (p.l2 || '').toLowerCase().trim(),
+        (p.common_name_of_input || '').toLowerCase().trim(),
+        (p.dosage_qty || '').trim(),
+        (p.dosage_unit || '').toLowerCase().trim(),
+        (p.l0 || '').trim(),
+        (p.general_information || '').toLowerCase().trim(),
+      ].join('|')
+    }
+
+    // Problem → Timing → sig → MergedPractice
+    const problems: Record<string, Record<string, Map<string, MergedPractice>>> = {}
+    let rawSelectedCount = 0
     for (const pr of library.problems) {
       for (const s of pr.stages) {
         for (const t of s.timings) {
           for (const pp of t.practices) {
-            if (selectedIds.has(pp.id)) {
-              rows.push({ problem: pr.name, stage: s.stage, timing: t.timing, p: pp })
+            if (!selectedIds.has(pp.id)) continue
+            rawSelectedCount++
+            const pBucket = problems[pr.name] ||= {}
+            const tBucket = pBucket[t.timing] ||= new Map()
+            const sig = sigOf(pp)
+            const existing = tBucket.get(sig)
+            if (existing) {
+              if (!existing.from_stages.includes(s.stage)) {
+                existing.from_stages.push(s.stage)
+              }
+            } else {
+              tBucket.set(sig, { p: pp, from_stages: [s.stage] })
             }
           }
         }
       }
     }
-    // Problem → Stage → Timing nested object, preserving the source
-    // ordering (SELECT in the backend already sorts by stage
-    // life-cycle + timing numeric prefix within each problem).
-    const problems: Record<string, Record<string, Record<string, LibraryPractice[]>>> = {}
-    for (const r of rows) {
-      const p = problems[r.problem] ||= {}
-      const s = p[r.stage] ||= {}
-      const t = s[r.timing] ||= []
-      t.push(r.p)
+
+    let composedCount = 0
+    for (const timings of Object.values(problems)) {
+      for (const merged of Object.values(timings)) composedCount += merged.size
     }
-    return { problems, totalRows: rows.length }
+    return { problems, rawSelectedCount, composedCount }
   }, [library, selectedIds])
 
   async function handleConfirm() {
@@ -522,50 +595,53 @@ function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
           <div>
             <h3 className="text-base font-semibold text-slate-900">Add to recommendation — preview</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              {grouped.totalRows} selected · {library.crop.name_en}
+              {grouped.rawSelectedCount} selected
+              {grouped.rawSelectedCount !== grouped.composedCount && (
+                <> → {grouped.composedCount} after dedup across stages</>
+              )}
+              {' · '}{library.crop.name_en}
             </p>
           </div>
           <button onClick={onClose} className="text-slate-500 hover:text-slate-800">✕</button>
         </div>
 
         <div className="p-5 space-y-5">
-          {Object.entries(grouped.problems).map(([problem, stages]) => (
+          {Object.entries(grouped.problems).map(([problem, timings]) => (
             <div key={problem}>
               <h4 className="text-sm font-semibold text-slate-900 mb-2">{problem}</h4>
-              <div className="space-y-3 pl-2 border-l-2 border-slate-100">
-                {Object.entries(stages).map(([stage, timings]) => (
-                  <div key={stage}>
-                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1">
-                      {stage}
-                    </div>
-                    <div className="space-y-2 pl-3">
-                      {Object.entries(timings).map(([timing, practices]) => (
-                        <div key={timing}>
-                          <div className="text-xs font-medium text-slate-600 mb-1">{timing}</div>
-                          <ul className="text-xs text-slate-700 space-y-0.5 pl-3 list-disc list-outside marker:text-slate-300">
-                            {practices.map(pr => (
-                              <li key={pr.id}>
-                                {pr.l0 === 'General Information'
-                                  ? (pr.general_information || '(no text)')
-                                  : (
-                                    <>
-                                      <span className="font-medium">{pr.common_name_of_input || '(no name)'}</span>
-                                      {(pr.dosage_qty || pr.dosage_unit) && (
-                                        <span className="text-slate-500"> · {pr.dosage_qty}{pr.dosage_unit ? ` ${pr.dosage_unit}` : ''}</span>
-                                      )}
-                                      {pr.application_method && (
-                                        <span className="text-slate-500"> · {pr.application_method}</span>
-                                      )}
-                                    </>
+              <div className="space-y-2 pl-2 border-l-2 border-slate-100">
+                {Object.entries(timings).map(([timing, mergedMap]) => {
+                  const merged = Array.from(mergedMap.values())
+                  return (
+                    <div key={timing}>
+                      <div className="text-xs font-medium text-slate-600 mb-1">{timing}</div>
+                      <ul className="text-xs text-slate-700 space-y-0.5 pl-3 list-disc list-outside marker:text-slate-300">
+                        {merged.map(({ p: pr, from_stages }) => (
+                          <li key={pr.id}>
+                            {pr.l0 === 'General Information'
+                              ? (pr.general_information || '(no text)')
+                              : (
+                                <>
+                                  <span className="font-medium">{pr.common_name_of_input || '(no name)'}</span>
+                                  {(pr.dosage_qty || pr.dosage_unit) && (
+                                    <span className="text-slate-500"> · {pr.dosage_qty}{pr.dosage_unit ? ` ${pr.dosage_unit}` : ''}</span>
                                   )}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      ))}
+                                  {pr.application_method && (
+                                    <span className="text-slate-500"> · {pr.application_method}</span>
+                                  )}
+                                </>
+                              )}
+                            {from_stages.length > 1 && (
+                              <span className="ml-2 text-[10px] bg-sky-100 text-sky-700 px-1.5 py-0.5 rounded-full">
+                                merged · {from_stages.join(' + ')}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           ))}
@@ -627,20 +703,25 @@ function buildPayload(library: LibraryPayload, selectedIds: Set<string>): Payloa
   return out
 }
 
-function PracticeRow({ p }: { p: LibraryPractice }) {
+function PracticeRow({ p, showCheckbox = true }: { p: LibraryPractice; showCheckbox?: boolean }) {
   const isInfo = p.l0 === 'General Information'
   const { selected, togglePractice } = useContext(SelectionContext)
   const isChecked = selected.has(p.id)
-  const ringClass = isChecked ? 'ring-2 ring-emerald-500' : ''
+  // Within an OR group the parent block's checkbox controls selection;
+  // the inner row doesn't show its own ring either, to keep the
+  // visual a single contiguous group selection state.
+  const ringClass = showCheckbox && isChecked ? 'ring-2 ring-emerald-500' : ''
   return (
     <div className={`border ${l0Tint(p.l0)} ${ringClass} rounded-md px-3 py-2 flex gap-2`}>
-      <input
-        type="checkbox"
-        checked={isChecked}
-        onChange={() => togglePractice(p.id)}
-        className="mt-1 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
-        aria-label="Select practice"
-      />
+      {showCheckbox && (
+        <input
+          type="checkbox"
+          checked={isChecked}
+          onChange={() => togglePractice(p.id)}
+          className="mt-1 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+          aria-label="Select practice"
+        />
+      )}
       <div className="flex-1 min-w-0">
       <div className="flex items-start gap-2 flex-wrap text-xs">
         {p.l0 && (
