@@ -48,8 +48,7 @@ interface LibraryPractice {
   cosh_match_notes: string | null
 }
 interface LibraryTiming { timing: string; practices: LibraryPractice[] }
-interface LibraryStage { stage: string; timings: LibraryTiming[] }
-interface LibraryProblem { name: string; stages: LibraryStage[] }
+interface LibraryProblem { name: string; timings: LibraryTiming[] }
 interface LibraryPayload {
   crop: CropRef
   problems: LibraryProblem[]
@@ -135,9 +134,7 @@ export default function AdvisoryLibraryPage() {
     if (!library) return { problems: 0, practices: 0 }
     let practices = 0
     for (const p of library.problems) {
-      for (const s of p.stages) {
-        for (const t of s.timings) practices += t.practices.length
-      }
+      for (const t of p.timings) practices += t.practices.length
     }
     return { problems: library.problems.length, practices }
   }, [library])
@@ -273,7 +270,7 @@ function ProblemCard({ problem, open, onToggle }: {
 }) {
   const practiceCount = useMemo(() => {
     let n = 0
-    for (const s of problem.stages) for (const t of s.timings) n += t.practices.length
+    for (const t of problem.timings) n += t.practices.length
     return n
   }, [problem])
 
@@ -285,33 +282,18 @@ function ProblemCard({ problem, open, onToggle }: {
         <div className="flex items-center gap-3">
           <span className="text-base font-semibold text-slate-900">{problem.name}</span>
           <span className="text-xs text-slate-500">
-            {problem.stages.length} stage{problem.stages.length !== 1 ? 's' : ''} · {practiceCount} practices
+            {practiceCount} practice{practiceCount !== 1 ? 's' : ''}
           </span>
         </div>
         <span className="text-slate-400 text-sm">{open ? '▾' : '▸'}</span>
       </button>
       {open && (
-        <div className="border-t border-slate-100">
-          {problem.stages.map(s => (
-            <StageBlock key={s.stage} stage={s} />
+        <div className="border-t border-slate-100 px-5 py-3 space-y-3">
+          {problem.timings.map(t => (
+            <TimingBlock key={t.timing} timing={t} />
           ))}
         </div>
       )}
-    </div>
-  )
-}
-
-function StageBlock({ stage }: { stage: LibraryStage }) {
-  return (
-    <div className="px-5 py-3 border-b border-slate-100 last:border-0">
-      <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">
-        {stage.stage}
-      </div>
-      <div className="space-y-3">
-        {stage.timings.map(t => (
-          <TimingBlock key={t.timing} timing={t} />
-        ))}
-      </div>
     </div>
   )
 }
@@ -349,9 +331,12 @@ function TimingBlock({ timing }: { timing: LibraryTiming }) {
       </div>
       <div className="space-y-2">
         {groups.map((g, i) => (
-          g.kind === 'or_group' ? (
+          g.kind === 'or_group' && g.items.length >= 2 ? (
             <OrGroupBlock key={i} items={g.items} />
           ) : (
+            // Singleton OR run (post-dedup) or standalone — render
+            // as a standalone practice; the "OR — pick one" wrapper
+            // around one member is semantically meaningless.
             <PracticeRow key={g.items[0].id} p={g.items[0]} showCheckbox={true} />
           )
         ))}
@@ -429,59 +414,24 @@ function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<ComposeResult | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // Mirror the backend composer's collapse+dedup so the preview
-  // shows exactly what will be created (not what was raw-selected).
-  // Groups by Problem → Timing (no stage), dedups practices by the
-  // same signature the composer uses:
-  //   (L2.lower, common_name.lower, dosage_qty, dosage_unit,
-  //    L0, general_information.lower)
-  // First-stage-wins when the same practice appears in multiple
-  // stages at the same timing. Records the contributing stages per
-  // merged row so we can surface "merged from SEEDLING + VEGETATIVE".
+  // Backend already dedups across stages in the library response, so
+  // the preview is a simple walk of selected practices grouped by
+  // Problem → Timing. No additional dedup needed here.
   const grouped = useMemo(() => {
-    type MergedPractice = { p: LibraryPractice; from_stages: string[] }
-
-    function sigOf(p: LibraryPractice): string {
-      return [
-        (p.l2 || '').toLowerCase().trim(),
-        (p.common_name_of_input || '').toLowerCase().trim(),
-        (p.dosage_qty || '').trim(),
-        (p.dosage_unit || '').toLowerCase().trim(),
-        (p.l0 || '').trim(),
-        (p.general_information || '').toLowerCase().trim(),
-      ].join('|')
-    }
-
-    // Problem → Timing → sig → MergedPractice
-    const problems: Record<string, Record<string, Map<string, MergedPractice>>> = {}
-    let rawSelectedCount = 0
+    const problems: Record<string, Record<string, LibraryPractice[]>> = {}
+    let selectedCount = 0
     for (const pr of library.problems) {
-      for (const s of pr.stages) {
-        for (const t of s.timings) {
-          for (const pp of t.practices) {
-            if (!selectedIds.has(pp.id)) continue
-            rawSelectedCount++
-            const pBucket = problems[pr.name] ||= {}
-            const tBucket = pBucket[t.timing] ||= new Map()
-            const sig = sigOf(pp)
-            const existing = tBucket.get(sig)
-            if (existing) {
-              if (!existing.from_stages.includes(s.stage)) {
-                existing.from_stages.push(s.stage)
-              }
-            } else {
-              tBucket.set(sig, { p: pp, from_stages: [s.stage] })
-            }
-          }
+      for (const t of pr.timings) {
+        for (const pp of t.practices) {
+          if (!selectedIds.has(pp.id)) continue
+          selectedCount++
+          const pBucket = problems[pr.name] ||= {}
+          const list = pBucket[t.timing] ||= []
+          list.push(pp)
         }
       }
     }
-
-    let composedCount = 0
-    for (const timings of Object.values(problems)) {
-      for (const merged of Object.values(timings)) composedCount += merged.size
-    }
-    return { problems, rawSelectedCount, composedCount }
+    return { problems, selectedCount }
   }, [library, selectedIds])
 
   async function handleConfirm() {
@@ -595,11 +545,7 @@ function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
           <div>
             <h3 className="text-base font-semibold text-slate-900">Add to recommendation — preview</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              {grouped.rawSelectedCount} selected
-              {grouped.rawSelectedCount !== grouped.composedCount && (
-                <> → {grouped.composedCount} after dedup across stages</>
-              )}
-              {' · '}{library.crop.name_en}
+              {grouped.selectedCount} selected · {library.crop.name_en}
             </p>
           </div>
           <button onClick={onClose} className="text-slate-500 hover:text-slate-800">✕</button>
@@ -610,38 +556,30 @@ function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
             <div key={problem}>
               <h4 className="text-sm font-semibold text-slate-900 mb-2">{problem}</h4>
               <div className="space-y-2 pl-2 border-l-2 border-slate-100">
-                {Object.entries(timings).map(([timing, mergedMap]) => {
-                  const merged = Array.from(mergedMap.values())
-                  return (
-                    <div key={timing}>
-                      <div className="text-xs font-medium text-slate-600 mb-1">{timing}</div>
-                      <ul className="text-xs text-slate-700 space-y-0.5 pl-3 list-disc list-outside marker:text-slate-300">
-                        {merged.map(({ p: pr, from_stages }) => (
-                          <li key={pr.id}>
-                            {pr.l0 === 'General Information'
-                              ? (pr.general_information || '(no text)')
-                              : (
-                                <>
-                                  <span className="font-medium">{pr.common_name_of_input || '(no name)'}</span>
-                                  {(pr.dosage_qty || pr.dosage_unit) && (
-                                    <span className="text-slate-500"> · {pr.dosage_qty}{pr.dosage_unit ? ` ${pr.dosage_unit}` : ''}</span>
-                                  )}
-                                  {pr.application_method && (
-                                    <span className="text-slate-500"> · {pr.application_method}</span>
-                                  )}
-                                </>
-                              )}
-                            {from_stages.length > 1 && (
-                              <span className="ml-2 text-[10px] bg-sky-100 text-sky-700 px-1.5 py-0.5 rounded-full">
-                                merged · {from_stages.join(' + ')}
-                              </span>
+                {Object.entries(timings).map(([timing, practices]) => (
+                  <div key={timing}>
+                    <div className="text-xs font-medium text-slate-600 mb-1">{timing}</div>
+                    <ul className="text-xs text-slate-700 space-y-0.5 pl-3 list-disc list-outside marker:text-slate-300">
+                      {practices.map(pr => (
+                        <li key={pr.id}>
+                          {pr.l0 === 'General Information'
+                            ? (pr.general_information || '(no text)')
+                            : (
+                              <>
+                                <span className="font-medium">{pr.common_name_of_input || '(no name)'}</span>
+                                {(pr.dosage_qty || pr.dosage_unit) && (
+                                  <span className="text-slate-500"> · {pr.dosage_qty}{pr.dosage_unit ? ` ${pr.dosage_unit}` : ''}</span>
+                                )}
+                                {pr.application_method && (
+                                  <span className="text-slate-500"> · {pr.application_method}</span>
+                                )}
+                              </>
                             )}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )
-                })}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
               </div>
             </div>
           ))}
@@ -680,23 +618,23 @@ interface PayloadPerProblem {
   }[]
 }
 
+// Backend `/compose` still expects the stage-nested payload shape it
+// was built with. Since the library view hides stages (the composer
+// collapses anyway), we wrap the flat (problem → timing → ids) into
+// a single synthetic stage so the backend contract is untouched.
 function buildPayload(library: LibraryPayload, selectedIds: Set<string>): PayloadPerProblem[] {
   const out: PayloadPerProblem[] = []
   for (const problem of library.problems) {
-    const stages: PayloadPerProblem['stages'] = []
-    for (const stage of problem.stages) {
-      const timings: { timing: string; practice_ids: string[] }[] = []
-      for (const timing of stage.timings) {
-        const ids = timing.practices.filter(p => selectedIds.has(p.id)).map(p => p.id)
-        if (ids.length > 0) timings.push({ timing: timing.timing, practice_ids: ids })
-      }
-      if (timings.length > 0) stages.push({ stage: stage.stage, timings })
+    const timings: { timing: string; practice_ids: string[] }[] = []
+    for (const timing of problem.timings) {
+      const ids = timing.practices.filter(p => selectedIds.has(p.id)).map(p => p.id)
+      if (ids.length > 0) timings.push({ timing: timing.timing, practice_ids: ids })
     }
-    if (stages.length > 0) {
+    if (timings.length > 0) {
       out.push({
         crop_cosh_id: library.crop.cosh_id,
         problem_name: problem.name,
-        stages,
+        stages: [{ stage: '*', timings }],
       })
     }
   }
