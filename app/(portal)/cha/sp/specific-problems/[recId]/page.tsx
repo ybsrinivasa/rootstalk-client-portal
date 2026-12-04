@@ -349,7 +349,7 @@ export default function SpDetailPage() {
     }
     setEditingTL(true)
     try {
-      const { data } = await api.put<Timeline>(
+      await api.put(
         `/client/${clientId}/sp-recommendations/${recId}/timelines/${showEditTL.id}`,
         {
           name: editTLForm.name,
@@ -358,7 +358,13 @@ export default function SpDetailPage() {
           status: editTLForm.status,
         },
       )
-      setTimelines(tls => tls.map(t => t.id === data.id ? { ...t, ...data, practices: t.practices } : t))
+      // Refetch instead of merging the PUT response — the SP timeline
+      // update endpoint has no response_model, so the raw ORM
+      // serialization sometimes omits from_value/to_value, and a
+      // naive spread leaves the list showing stale days (user flag
+      // 2026-12-04: changed TL to 0 → 6 but background still showed
+      // "0 to 5 days").
+      await loadTimelines()
       setShowEditTL(null)
       loadReadiness()
     } catch (err: unknown) {
