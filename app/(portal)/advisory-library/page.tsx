@@ -299,28 +299,45 @@ function ProblemCard({ problem, open, onToggle }: {
 }
 
 function TimingBlock({ timing }: { timing: LibraryTiming }) {
-  // Group practices by OR run for visual bracketing + selection.
-  // A run of consecutive non-zero OR values forms one "pick one of
-  // these" alternative group — ONE checkbox at the group level
-  // (user call 2026-12-04: picking a group is one decision). An
-  // AND group (unusual — practices that must be applied together,
-  // sometimes nested inside an OR) also gets the group-level
-  // treatment via its OR containment.
+  // Group practices into three visual kinds:
+  //   or_group   — consecutive non-zero OR values; ONE checkbox at the
+  //                group level (user call 2026-12-04)
+  //   and_group  — non-OR practices sharing an and_group number ≥ 1;
+  //                also ONE checkbox at the group level (user call
+  //                2026-12-04: symmetry with OR — "apply these
+  //                together" is ONE decision too)
+  //   standalone — everything else, per-practice checkbox
+  // OR takes precedence over AND when both are set on a practice
+  // (combo-alternative pattern — the OR wrapper covers all its
+  // members including those with shared AND bundles inside).
   const groups = useMemo(() => {
-    const out: { kind: 'or_group' | 'standalone'; items: LibraryPractice[] }[] = []
-    let current: LibraryPractice[] = []
+    type Group = { kind: 'or_group' | 'and_group' | 'standalone'; items: LibraryPractice[] }
+    const out: Group[] = []
+    let orRun: LibraryPractice[] = []
+    const andBucketIdx = new Map<number, number>()  // and_group → index in out
     for (const pr of timing.practices) {
       if (pr.or_group >= 1) {
-        current.push(pr)
-      } else {
-        if (current.length) {
-          out.push({ kind: 'or_group', items: current })
-          current = []
+        orRun.push(pr)
+        continue
+      }
+      // Flush any current OR run before emitting non-OR groups.
+      if (orRun.length) {
+        out.push({ kind: 'or_group', items: orRun })
+        orRun = []
+      }
+      if (pr.and_group >= 1) {
+        const existingIdx = andBucketIdx.get(pr.and_group)
+        if (existingIdx !== undefined) {
+          out[existingIdx].items.push(pr)
+        } else {
+          out.push({ kind: 'and_group', items: [pr] })
+          andBucketIdx.set(pr.and_group, out.length - 1)
         }
+      } else {
         out.push({ kind: 'standalone', items: [pr] })
       }
     }
-    if (current.length) out.push({ kind: 'or_group', items: current })
+    if (orRun.length) out.push({ kind: 'or_group', items: orRun })
     return out
   }, [timing])
 
@@ -333,9 +350,11 @@ function TimingBlock({ timing }: { timing: LibraryTiming }) {
         {groups.map((g, i) => (
           g.kind === 'or_group' && g.items.length >= 2 ? (
             <OrGroupBlock key={i} items={g.items} />
+          ) : g.kind === 'and_group' && g.items.length >= 2 ? (
+            <AndGroupBlock key={i} items={g.items} />
           ) : (
-            // Singleton OR run (post-dedup) or standalone — render
-            // as a standalone practice; the "OR — pick one" wrapper
+            // Singleton OR run / singleton AND bundle (post-dedup) or
+            // standalone — render as a standalone practice; a wrapper
             // around one member is semantically meaningless.
             <PracticeRow key={g.items[0].id} p={g.items[0]} showCheckbox={true} />
           )
@@ -367,6 +386,36 @@ function OrGroupBlock({ items }: { items: LibraryPractice[] }) {
         <div className="flex-1 min-w-0">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-700 mb-1">
             OR — pick one
+          </div>
+          <div className="space-y-1.5">
+            {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false} />)}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function AndGroupBlock({ items }: { items: LibraryPractice[] }) {
+  const { selected, toggleGroup } = useContext(SelectionContext)
+  const allIn = items.every(p => selected.has(p.id))
+  const someIn = items.some(p => selected.has(p.id))
+  const ringClass = allIn ? 'ring-2 ring-violet-500' : ''
+  const ids = items.map(p => p.id)
+  return (
+    <div className={`border-l-2 border-violet-300 pl-3 py-1.5 pr-2 bg-violet-50/40 rounded-r ${ringClass}`}>
+      <div className="flex items-start gap-2">
+        <input
+          type="checkbox"
+          checked={allIn}
+          ref={el => { if (el) el.indeterminate = someIn && !allIn }}
+          onChange={() => toggleGroup(ids)}
+          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500 cursor-pointer shrink-0"
+          aria-label="Select AND bundle"
+        />
+        <div className="flex-1 min-w-0">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-violet-700 mb-1">
+            AND — apply together
           </div>
           <div className="space-y-1.5">
             {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false} />)}
