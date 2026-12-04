@@ -1061,14 +1061,36 @@ export default function SpDetailPage() {
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1.5">From (Day)</label>
                   <input type="number" min="0" value={editTLForm.from_value}
-                    onChange={e => setEditTLForm(f => ({ ...f, from_value: e.target.value }))}
+                    onChange={e => setEditTLForm(f => {
+                      // Auto-sync Name iff it still matches the
+                      // auto-generated "N to M days" pattern — so a
+                      // custom name like "Pre-flowering spray" is
+                      // preserved, but a composer-defaulted name like
+                      // "0 to 5 days" keeps up with From/To edits.
+                      // Addresses user flag 2026-12-04: changed To=6
+                      // but headline still read "0 to 5 days" because
+                      // Name wasn't touched.
+                      const auto = `${f.from_value} to ${f.to_value} days`
+                      const next = { ...f, from_value: e.target.value }
+                      if (f.name.trim() === auto) {
+                        next.name = `${e.target.value} to ${f.to_value} days`
+                      }
+                      return next
+                    })}
                     required
                     className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-green-500" />
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1.5">To (Day)</label>
                   <input type="number" min="0" value={editTLForm.to_value}
-                    onChange={e => setEditTLForm(f => ({ ...f, to_value: e.target.value }))}
+                    onChange={e => setEditTLForm(f => {
+                      const auto = `${f.from_value} to ${f.to_value} days`
+                      const next = { ...f, to_value: e.target.value }
+                      if (f.name.trim() === auto) {
+                        next.name = `${f.from_value} to ${e.target.value} days`
+                      }
+                      return next
+                    })}
                     required
                     className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-green-500" />
                 </div>
