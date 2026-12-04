@@ -116,6 +116,11 @@ export default function SpDetailPage() {
   const [expanded, setExpanded] = useState<string | null>(null)
   const [expandedPractice, setExpandedPractice] = useState<string | null>(null)
   const [brandsPracticeId, setBrandsPracticeId] = useState<string | null>(null)
+  // Move-practice popover (Phase 3 Slice 6, 2026-12-04). Open per
+  // practice; null = no popover showing. Click the Move button on a
+  // row to open it; picking a target timeline (or clicking outside)
+  // closes it.
+  const [movePracticeId, setMovePracticeId] = useState<string | null>(null)
 
   // Add timeline
   const [showAddTL, setShowAddTL] = useState(false)
@@ -383,6 +388,24 @@ export default function SpDetailPage() {
       await loadTimelines()
     } catch (err: unknown) {
       alert(extractErrorMessage(err, 'Failed to delete practice.'))
+    }
+  }
+
+  async function movePractice(practiceId: string, targetTimelineId: string, targetName: string) {
+    if (!confirm(
+      `Move this practice to "${targetName}"?\n\n`
+      + `Any OR/AND group membership on this practice will be removed, `
+      + `since those group semantics are per-timeline.`
+    )) return
+    try {
+      await api.patch(
+        `/client/${clientId}/sp-recommendations/${recId}/practices/${practiceId}/move`,
+        { target_timeline_id: targetTimelineId },
+      )
+      setMovePracticeId(null)
+      await loadTimelines()
+    } catch (err: unknown) {
+      alert(extractErrorMessage(err, 'Failed to move practice.'))
     }
   }
 
@@ -675,6 +698,49 @@ export default function SpDetailPage() {
                                     Brands
                                   </button>
                                 )}
+                              {/* Move-practice-to-another-timeline
+                                  button + popover (Phase 3 Slice 6).
+                                  Only renders when there IS another
+                                  timeline to move to. */}
+                              {timelines.length > 1 && (
+                                <div className="relative">
+                                  <button onClick={e => {
+                                    e.stopPropagation()
+                                    tryEdit(() => setMovePracticeId(
+                                      movePracticeId === p.id ? null : p.id,
+                                    ))
+                                  }}
+                                    className="text-slate-300 hover:text-emerald-600 p-1"
+                                    title="Move to another timeline">
+                                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                                        d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+                                    </svg>
+                                  </button>
+                                  {movePracticeId === p.id && (
+                                    <div
+                                      onClick={e => e.stopPropagation()}
+                                      className="absolute right-0 top-full mt-1 z-20 bg-white border border-slate-200 rounded-lg shadow-lg py-1 min-w-[220px]">
+                                      <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 border-b border-slate-100">
+                                        Move to timeline
+                                      </div>
+                                      {timelines.filter(t => t.id !== tl.id).map(t => (
+                                        <button
+                                          key={t.id}
+                                          onClick={() => movePractice(p.id, t.id, t.name)}
+                                          className="w-full text-left px-3 py-1.5 text-sm text-slate-700 hover:bg-emerald-50 hover:text-emerald-700">
+                                            {t.name}
+                                        </button>
+                                      ))}
+                                      <button
+                                        onClick={() => setMovePracticeId(null)}
+                                        className="w-full text-center px-3 py-1 text-xs text-slate-400 hover:text-slate-600 border-t border-slate-100 mt-0.5 pt-1.5">
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                               <button onClick={e => {
                                 e.stopPropagation()
                                 tryEdit(() => {
