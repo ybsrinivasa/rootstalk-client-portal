@@ -856,6 +856,21 @@ function PracticeRow({ p, showCheckbox = true }: { p: LibraryPractice; showCheck
 
 type LCViewMode = 'by-pest' | 'by-crop'
 
+// Canonical Timeline bands per Phase 2-3 crop_health_normaliser.
+// Any Label Claim compose must land under one of these — they align
+// with the Timeline model used by SpRecommendation downstream, so
+// Phase C's compose endpoint can slot the composed Practice rows
+// into the same structure the SA Advisory Library picks use.
+const TIMELINE_OPTIONS = [
+  '0 to 5 days',
+  '5 to 10 days',
+  '10 to 15 days',
+  '15 to 20 days',
+  '20 to 25 days',
+  '25 to 30 days',
+] as const
+const DEFAULT_TIMELINE = '0 to 5 days'
+
 function LabelClaimBrowser({ clientId }: { clientId: string }) {
   const [chemistryClasses, setChemistryClasses] = useState<ChemistryClassRef[]>([])
   const [chemistryClass, setChemistryClass] = useState<string>('INSECTICIDE')
@@ -863,6 +878,7 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
   const [cropId, setCropId] = useState<string>('')
   const [pests, setPests] = useState<PestRef[]>([])
   const [pestId, setPestId] = useState<string>('')
+  const [timeline, setTimeline] = useState<string>(DEFAULT_TIMELINE)
   const [viewMode, setViewMode] = useState<LCViewMode>('by-pest')
   const [rows, setRows] = useState<LabelClaimRow[]>([])
   const [loading, setLoading] = useState(false)
@@ -988,6 +1004,27 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
               </select>
             </label>
           )}
+          {/* Timeline — choose BEFORE adding. Same canonical bands as
+              Phase 2-3 Advisory Library. Default is "0 to 5 days"
+              (first contact after farmer detects the problem).
+              Prominent position + styling because it's a required
+              decision per user call 2026-12-07 — Add buttons stay
+              disabled until a timeline is set, same as pest/crop. */}
+          {cropId && (
+            <label className="block max-w-xs">
+              <span className="text-xs font-medium text-emerald-700">
+                Timeline <span className="text-rose-500">*</span>
+              </span>
+              <select
+                value={timeline}
+                onChange={e => setTimeline(e.target.value)}
+                className="mt-1 w-full border-2 border-emerald-500 rounded-lg px-3 py-2 text-sm bg-emerald-50 font-medium">
+                {TIMELINE_OPTIONS.map(t => (
+                  <option key={t} value={t}>{t} after detection</option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
 
         {/* View toggle */}
@@ -1020,12 +1057,19 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
         )}
       </div>
 
-      {/* Sticky selection bar (3-way Add; Phase C will wire compose) */}
+      {/* Sticky selection bar (3-way Add; Phase C will wire compose).
+          Shows the Timeline context so SE can double-check what band
+          the picks will land under before clicking Add. */}
       {selected.size > 0 && (
         <div className="sticky top-2 z-10 bg-emerald-600 text-white rounded-xl px-4 py-2.5 flex items-center justify-between shadow">
-          <div className="text-sm">
-            <span className="font-semibold">{selected.size}</span>
-            {' '}molecule{selected.size === 1 ? '' : 's'} selected
+          <div className="text-sm flex items-baseline gap-3">
+            <span>
+              <span className="font-semibold">{selected.size}</span>
+              {' '}molecule{selected.size === 1 ? '' : 's'} selected
+            </span>
+            <span className="text-xs text-emerald-100">
+              → Timeline: <strong className="text-white">{timeline} after detection</strong>
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <button
