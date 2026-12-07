@@ -871,6 +871,16 @@ const TIMELINE_OPTIONS = [
 ] as const
 const DEFAULT_TIMELINE = '0 to 5 days'
 
+interface ComposeResponse {
+  sp_rec_id: string
+  timeline_id: string
+  composed: Array<{ library_id: string; practice_id: string; common_name: string | null }>
+  duplicates: Array<{ library_id: string; common_name: string | null; existing_practice_id: string }>
+  relation_type: string
+}
+
+type GroupType = 'INDEPENDENT' | 'OR' | 'AND'
+
 function LabelClaimBrowser({ clientId }: { clientId: string }) {
   const [chemistryClasses, setChemistryClasses] = useState<ChemistryClassRef[]>([])
   const [chemistryClass, setChemistryClass] = useState<string>('INSECTICIDE')
@@ -883,6 +893,11 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
   const [rows, setRows] = useState<LabelClaimRow[]>([])
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [composing, setComposing] = useState(false)
+  const [toast, setToast] = useState<{
+    kind: 'success' | 'error'
+    message: string
+  } | null>(null)
 
   // 1. Chemistry classes load once.
   useEffect(() => {
@@ -948,6 +963,64 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
   }
 
   function clearSel() { setSelected(new Set()) }
+
+  // Auto-dismiss toast after 6s so it doesn't stick on the screen.
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 6000)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  async function compose(groupType: GroupType) {
+    if (selected.size === 0 || !cropId || !pestId || composing) return
+    setComposing(true)
+    try {
+      const r = await api.post<ComposeResponse>(
+        `/client/${clientId}/advisory-library/label-claim/compose`,
+        {
+          crop_cosh_id: cropId,
+          pest_cosh_id: pestId,
+          timeline_band: timeline,
+          group_type: groupType,
+          library_ids: Array.from(selected),
+        },
+      )
+      const { composed, duplicates } = r.data
+      const n = composed.length
+      const d = duplicates.length
+      const parts: string[] = []
+      if (n > 0) {
+        parts.push(`Added ${n} practice${n === 1 ? '' : 's'}`)
+        if (groupType !== 'INDEPENDENT' && n >= 2) {
+          parts.push(`(${groupType} group)`)
+        }
+      }
+      if (d > 0) {
+        parts.push(`${d} duplicate${d === 1 ? '' : 's'} skipped`)
+      }
+      setToast({
+        kind: n > 0 ? 'success' : 'error',
+        message: parts.join(' · ') || 'Nothing added',
+      })
+      clearSel()
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { detail?: { message?: string } } } }
+      setToast({
+        kind: 'error',
+        message: e.response?.data?.detail?.message || 'Compose failed. Try again.',
+      })
+    } finally {
+      setComposing(false)
+    }
+  }
+
+  // Add is enabled only when all prerequisites are set: picks exist +
+  // crop, pest, timeline all chosen. Pest-level view requires pestId;
+  // Crop-level view would need a different compose path (requires a
+  // different pest per pick, not yet in scope) — so for Phase C MVP
+  // Add is only enabled on Pest-level view.
+  const addEnabled = selected.size > 0 && !!cropId && !!pestId
+    && !!timeline && !composing && viewMode === 'by-pest'
 
   return (
     <div className="space-y-5">
@@ -1078,24 +1151,68 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
               Clear
             </button>
             <button
-              disabled
-              title="Phase C — compose into SpRecommendation (not yet wired)"
-              className="text-xs bg-white/40 text-white/70 font-medium px-3 py-1.5 rounded cursor-not-allowed">
+              onClick={() => compose('INDEPENDENT')}
+              disabled={!addEnabled}
+              title={
+                viewMode !== 'by-pest'
+                  ? 'Switch to Pest-level view to compose; Crop-level cross-pest picks are a future enhancement.'
+                  : 'Add each molecule as its own standalone practice'
+              }
+              className={`text-xs font-medium px-3 py-1.5 rounded ${
+                addEnabled
+                  ? 'bg-white text-emerald-700 hover:bg-emerald-50'
+                  : 'bg-white/40 text-white/70 cursor-not-allowed'
+              }`}>
               Add as Independent
             </button>
             <button
-              disabled
-              title="Phase C — farmer picks ONE from the group"
-              className="text-xs bg-white/40 text-white/70 font-medium px-3 py-1.5 rounded cursor-not-allowed">
+              onClick={() => compose('OR')}
+              disabled={!addEnabled || selected.size < 2}
+              title={
+                selected.size < 2
+                  ? 'Pick at least 2 molecules to form an OR group'
+                  : 'Farmer picks ONE from the group'
+              }
+              className={`text-xs font-medium px-3 py-1.5 rounded ${
+                addEnabled && selected.size >= 2
+                  ? 'bg-white text-emerald-700 hover:bg-emerald-50'
+                  : 'bg-white/40 text-white/70 cursor-not-allowed'
+              }`}>
               Add as OR group
             </button>
             <button
-              disabled
-              title="Phase C — farmer applies ALL together (tank mix)"
-              className="text-xs bg-white/40 text-white/70 font-medium px-3 py-1.5 rounded cursor-not-allowed">
+              onClick={() => compose('AND')}
+              disabled={!addEnabled || selected.size < 2}
+              title={
+                selected.size < 2
+                  ? 'Pick at least 2 molecules to form an AND bundle'
+                  : 'Farmer applies ALL together (tank mix)'
+              }
+              className={`text-xs font-medium px-3 py-1.5 rounded ${
+                addEnabled && selected.size >= 2
+                  ? 'bg-white text-emerald-700 hover:bg-emerald-50'
+                  : 'bg-white/40 text-white/70 cursor-not-allowed'
+              }`}>
               Add as AND group
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Toast (auto-dismiss after 6s). Shown below the sticky bar so
+          SE sees the result without having to scroll. */}
+      {toast && (
+        <div className={`rounded-lg px-4 py-2 text-sm flex items-center justify-between ${
+          toast.kind === 'success'
+            ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+            : 'bg-rose-50 border border-rose-200 text-rose-900'
+        }`}>
+          <span>{toast.message}</span>
+          <button
+            onClick={() => setToast(null)}
+            className="text-xs text-current/70 hover:text-current underline ml-4">
+            Dismiss
+          </button>
         </div>
       )}
 
