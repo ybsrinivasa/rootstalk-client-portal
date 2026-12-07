@@ -879,7 +879,41 @@ interface ComposeResponse {
   relation_type: string
 }
 
+interface ComposedStateEntry {
+  practice_id: string
+  source: string | null
+  dedup_key: {
+    common_name: string
+    ai_concentration: string
+    formulation_type: string
+    application_method: string
+  }
+  relation_id: string | null
+  relation_type: string | null
+}
+
+interface ComposedStateResponse {
+  sp_rec_id: string | null
+  timeline_id: string | null
+  composed: ComposedStateEntry[]
+}
+
 type GroupType = 'INDEPENDENT' | 'OR' | 'AND'
+
+
+function dedupKey(
+  common_name: string | null,
+  ai_concentration: string | null,
+  formulation_type: string | null,
+  application_method: string | null,
+): string {
+  return [
+    (common_name || '').trim().toLowerCase(),
+    (ai_concentration || '').trim().toLowerCase(),
+    (formulation_type || '').trim().toLowerCase(),
+    (application_method || '').trim().toLowerCase(),
+  ].join('||')
+}
 
 function LabelClaimBrowser({ clientId }: { clientId: string }) {
   const [chemistryClasses, setChemistryClasses] = useState<ChemistryClassRef[]>([])
@@ -898,6 +932,71 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
     kind: 'success' | 'error'
     message: string
   } | null>(null)
+  const [composedState, setComposedState] = useState<ComposedStateResponse | null>(null)
+
+  async function refreshComposedState(
+    cid: string, pid: string, tb: string,
+  ) {
+    if (!cid || !pid || !tb) { setComposedState(null); return }
+    try {
+      const r = await api.get<ComposedStateResponse>(
+        `/client/${clientId}/advisory-library/composed-state`,
+        { params: { crop_cosh_id: cid, pest_cosh_id: pid, timeline_band: tb } },
+      )
+      setComposedState(r.data)
+    } catch {
+      setComposedState(null)
+    }
+  }
+
+  // Re-fetch whenever the (crop, pest, timeline) tuple changes — the
+  // "Added" marks are scoped to the CURRENT compose target.
+  useEffect(() => {
+    refreshComposedState(cropId, pestId, timeline)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cropId, pestId, timeline])
+
+  // Build a map: dedup_key → {relation_id, relation_type, practice_id}
+  // for fast row-level lookup during render.
+  const composedByKey = useMemo(() => {
+    const m = new Map<string, ComposedStateEntry>()
+    for (const e of composedState?.composed || []) {
+      const k = dedupKey(
+        e.dedup_key.common_name,
+        e.dedup_key.ai_concentration,
+        e.dedup_key.formulation_type,
+        e.dedup_key.application_method,
+      )
+      m.set(k, e)
+    }
+    return m
+  }, [composedState])
+
+  // Assign a visual letter (A, B, C, ...) per distinct relation_id so
+  // group members render with the same badge letter + (bonus) same
+  // Tailwind color class. Stable within a single composed-state fetch.
+  const relationBadges = useMemo(() => {
+    const seen = new Map<string, { letter: string; type: string; color: string }>()
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    const colors = [
+      'bg-indigo-100 text-indigo-800',
+      'bg-fuchsia-100 text-fuchsia-800',
+      'bg-sky-100 text-sky-800',
+      'bg-amber-100 text-amber-800',
+      'bg-lime-100 text-lime-800',
+      'bg-rose-100 text-rose-800',
+    ]
+    for (const e of composedState?.composed || []) {
+      if (!e.relation_id || seen.has(e.relation_id)) continue
+      const idx = seen.size
+      seen.set(e.relation_id, {
+        letter: letters[idx % letters.length],
+        type: e.relation_type || 'OR',
+        color: colors[idx % colors.length],
+      })
+    }
+    return seen
+  }, [composedState])
 
   // 1. Chemistry classes load once.
   useEffect(() => {
@@ -1003,6 +1102,9 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
         message: parts.join(' · ') || 'Nothing added',
       })
       clearSel()
+      // Refresh composed-state so the rows we just added immediately
+      // render with the "Added" badge + any new OR/AND group colors.
+      await refreshComposedState(cropId, pestId, timeline)
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: { message?: string } } } }
       setToast({
@@ -1227,15 +1329,30 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
       )}
       {!loading && rows.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-xl divide-y">
-          {rows.map(r => (
-            <LabelClaimRowCard
-              key={r.id}
-              row={r}
-              selected={selected.has(r.id)}
-              showPestChip={viewMode === 'by-crop'}
-              onToggle={() => toggleRow(r.id)}
-            />
-          ))}
+          {rows.map(r => {
+            const k = dedupKey(
+              r.common_name_of_input,
+              r.ai_concentration,
+              r.formulation_type,
+              r.application_method,
+            )
+            const composedEntry = composedByKey.get(k)
+            const relBadge = composedEntry?.relation_id
+              ? relationBadges.get(composedEntry.relation_id)
+              : null
+            return (
+              <LabelClaimRowCard
+                key={r.id}
+                row={r}
+                selected={selected.has(r.id)}
+                showPestChip={viewMode === 'by-crop'}
+                addedBadge={!!composedEntry}
+                sourceChip={composedEntry?.source || null}
+                relationBadge={relBadge || null}
+                onToggle={() => toggleRow(r.id)}
+              />
+            )
+          })}
         </div>
       )}
     </div>
@@ -1243,10 +1360,15 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
 }
 
 
-function LabelClaimRowCard({ row, selected, showPestChip, onToggle }: {
+function LabelClaimRowCard({
+  row, selected, showPestChip, addedBadge, sourceChip, relationBadge, onToggle,
+}: {
   row: LabelClaimRow
   selected: boolean
   showPestChip: boolean
+  addedBadge: boolean
+  sourceChip: string | null
+  relationBadge: { letter: string; type: string; color: string } | null
   onToggle: () => void
 }) {
   const parts: string[] = []
@@ -1255,15 +1377,24 @@ function LabelClaimRowCard({ row, selected, showPestChip, onToggle }: {
   const dose = row.formulation_dosage && row.formulation_dosage_unit
     ? `${row.formulation_dosage} ${row.formulation_dosage_unit}`
     : null
+  // Added rows: pre-ticked, disabled-looking checkbox + emerald bg
+  // tint so SE sees them as "already in your recommendation" without
+  // re-reading the badge.
+  const effectiveSelected = addedBadge || selected
   return (
     <label className={`flex gap-3 px-4 py-3 cursor-pointer transition-colors ${
-      selected ? 'bg-emerald-50' : 'hover:bg-slate-50'
+      addedBadge
+        ? 'bg-emerald-50/50'
+        : selected
+          ? 'bg-emerald-50'
+          : 'hover:bg-slate-50'
     }`}>
       <input
         type="checkbox"
-        checked={selected}
+        checked={effectiveSelected}
         onChange={onToggle}
-        className="mt-1 h-4 w-4 accent-emerald-600"
+        disabled={addedBadge}
+        className="mt-1 h-4 w-4 accent-emerald-600 disabled:accent-slate-400"
       />
       <div className="flex-1 min-w-0">
         <div className="flex items-baseline gap-2 flex-wrap">
@@ -1272,6 +1403,29 @@ function LabelClaimRowCard({ row, selected, showPestChip, onToggle }: {
           </span>
           {parts.length > 0 && (
             <span className="text-xs text-slate-500">{parts.join(' · ')}</span>
+          )}
+          {addedBadge && (
+            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
+              ✓ Added
+            </span>
+          )}
+          {addedBadge && sourceChip === 'ADVISORY_LIBRARY' && (
+            <span className="text-[10px] bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded"
+              title="Added via SA Advisory Library picker">
+              via Advisory
+            </span>
+          )}
+          {addedBadge && sourceChip === 'LABEL_CLAIM' && (
+            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded"
+              title="Added via CIBRC Label Claim picker">
+              via Label Claim
+            </span>
+          )}
+          {addedBadge && relationBadge && (
+            <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${relationBadge.color}`}
+              title={`In ${relationBadge.type} group ${relationBadge.letter}`}>
+              {relationBadge.type}·{relationBadge.letter}
+            </span>
           )}
           {showPestChip && row.pest_name_raw && (
             <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
