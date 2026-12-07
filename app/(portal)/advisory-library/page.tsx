@@ -14,11 +14,19 @@ interface SelectionCtx {
   // selected we DESELECT all; otherwise we SELECT all. Handles
   // the indeterminate case by resolving to "all-in" state.
   toggleGroup: (ids: string[]) => void
+  // Phase 4 Slice 3 Phase D (2026-12-07) — "Added" badge support.
+  // The lookup takes (problem_name, timing, dedup_key) and returns
+  // the composed entry if that molecule is already in the current
+  // crop's DRAFT SpRec. null = not composed, or no composed-state
+  // data loaded yet.
+  lookupComposed: (problemName: string, timing: string, dkey: string) =>
+    { source: string | null } | null
 }
 const SelectionContext = createContext<SelectionCtx>({
   selected: new Set(),
   togglePractice: () => {},
   toggleGroup: () => {},
+  lookupComposed: () => null,
 })
 
 // Advisory Library (Phase 2 Slice 3, 2026-12-02)
@@ -112,6 +120,57 @@ export default function AdvisoryLibraryPage() {
   // step to the actual write path.
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [showPreview, setShowPreview] = useState(false)
+
+  // Phase 4 Slice 3 Phase D: bulk composed-state for this crop. Each
+  // entry is keyed on (problem_name_lower, timing_lower, dedup_key)
+  // for fast per-row lookup. Refetched when the crop changes.
+  const [composedByCrop, setComposedByCrop] = useState<Map<string, { source: string | null }>>(new Map())
+  useEffect(() => {
+    if (!clientId || !cropId) { setComposedByCrop(new Map()); return }
+    api.get<{
+      composed: Array<{
+        problem_name: string
+        timeline_band: string
+        source: string | null
+        dedup_key: {
+          common_name: string
+          ai_concentration: string
+          formulation_type: string
+          application_method: string
+        }
+      }>
+    }>(`/client/${clientId}/advisory-library/composed-state-by-crop`, {
+      params: { crop_cosh_id: cropId },
+    }).then(r => {
+      const m = new Map<string, { source: string | null }>()
+      for (const e of r.data.composed) {
+        const k = [
+          (e.problem_name || '').trim().toLowerCase(),
+          (e.timeline_band || '').trim().toLowerCase(),
+          dedupKey(
+            e.dedup_key.common_name,
+            e.dedup_key.ai_concentration,
+            e.dedup_key.formulation_type,
+            e.dedup_key.application_method,
+          ),
+        ].join('||')
+        if (!m.has(k)) m.set(k, { source: e.source })
+      }
+      setComposedByCrop(m)
+    }).catch(() => setComposedByCrop(new Map()))
+  }, [clientId, cropId])
+
+  const lookupComposed = useMemo(
+    () => (problemName: string, timing: string, dk: string) => {
+      const k = [
+        problemName.trim().toLowerCase(),
+        timing.trim().toLowerCase(),
+        dk,
+      ].join('||')
+      return composedByCrop.get(k) || null
+    },
+    [composedByCrop],
+  )
 
   useEffect(() => {
     if (!clientId) return
@@ -276,7 +335,7 @@ export default function AdvisoryLibraryPage() {
       )}
 
       {library && !libLoading && library.problems.length > 0 && (
-        <SelectionContext.Provider value={{ selected, togglePractice, toggleGroup }}>
+        <SelectionContext.Provider value={{ selected, togglePractice, toggleGroup, lookupComposed }}>
           {/* Sticky selection action bar — scrolls with the user so
               the "Add to recommendation" CTA is always one click
               away no matter how deep they are in the Problem
@@ -359,7 +418,7 @@ function ProblemCard({ problem, open, onToggle }: {
       {open && (
         <div className="border-t border-slate-100 px-5 py-3 space-y-3">
           {problem.timings.map(t => (
-            <TimingBlock key={t.timing} timing={t} />
+            <TimingBlock key={t.timing} timing={t} problemName={problem.name} />
           ))}
         </div>
       )}
@@ -367,7 +426,7 @@ function ProblemCard({ problem, open, onToggle }: {
   )
 }
 
-function TimingBlock({ timing }: { timing: LibraryTiming }) {
+function TimingBlock({ timing, problemName }: { timing: LibraryTiming; problemName: string }) {
   // Group practices into three visual kinds:
   //   or_group   — consecutive non-zero OR values; ONE checkbox at the
   //                group level (user call 2026-12-04)
@@ -418,14 +477,15 @@ function TimingBlock({ timing }: { timing: LibraryTiming }) {
       <div className="space-y-2">
         {groups.map((g, i) => (
           g.kind === 'or_group' && g.items.length >= 2 ? (
-            <OrGroupBlock key={i} items={g.items} />
+            <OrGroupBlock key={i} items={g.items} problemName={problemName} timing={timing.timing} />
           ) : g.kind === 'and_group' && g.items.length >= 2 ? (
-            <AndGroupBlock key={i} items={g.items} />
+            <AndGroupBlock key={i} items={g.items} problemName={problemName} timing={timing.timing} />
           ) : (
             // Singleton OR run / singleton AND bundle (post-dedup) or
             // standalone — render as a standalone practice; a wrapper
             // around one member is semantically meaningless.
-            <PracticeRow key={g.items[0].id} p={g.items[0]} showCheckbox={true} />
+            <PracticeRow key={g.items[0].id} p={g.items[0]} showCheckbox={true}
+              problemName={problemName} timing={timing.timing} />
           )
         ))}
       </div>
@@ -433,7 +493,7 @@ function TimingBlock({ timing }: { timing: LibraryTiming }) {
   )
 }
 
-function OrGroupBlock({ items }: { items: LibraryPractice[] }) {
+function OrGroupBlock({ items, problemName, timing }: { items: LibraryPractice[]; problemName: string; timing: string }) {
   const { selected, toggleGroup } = useContext(SelectionContext)
   const allIn = items.every(p => selected.has(p.id))
   const someIn = items.some(p => selected.has(p.id))
@@ -457,7 +517,8 @@ function OrGroupBlock({ items }: { items: LibraryPractice[] }) {
             OR — pick one
           </div>
           <div className="space-y-1.5">
-            {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false} />)}
+            {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false}
+              problemName={problemName} timing={timing} />)}
           </div>
         </div>
       </div>
@@ -465,7 +526,7 @@ function OrGroupBlock({ items }: { items: LibraryPractice[] }) {
   )
 }
 
-function AndGroupBlock({ items }: { items: LibraryPractice[] }) {
+function AndGroupBlock({ items, problemName, timing }: { items: LibraryPractice[]; problemName: string; timing: string }) {
   const { selected, toggleGroup } = useContext(SelectionContext)
   const allIn = items.every(p => selected.has(p.id))
   const someIn = items.some(p => selected.has(p.id))
@@ -487,7 +548,8 @@ function AndGroupBlock({ items }: { items: LibraryPractice[] }) {
             AND — apply together
           </div>
           <div className="space-y-1.5">
-            {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false} />)}
+            {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false}
+              problemName={problemName} timing={timing} />)}
           </div>
         </div>
       </div>
@@ -759,22 +821,36 @@ function buildPayload(library: LibraryPayload, selectedIds: Set<string>): Payloa
   return out
 }
 
-function PracticeRow({ p, showCheckbox = true }: { p: LibraryPractice; showCheckbox?: boolean }) {
+function PracticeRow({ p, showCheckbox = true, problemName, timing }: {
+  p: LibraryPractice; showCheckbox?: boolean; problemName: string; timing: string;
+}) {
   const isInfo = p.l0 === 'General Information'
-  const { selected, togglePractice } = useContext(SelectionContext)
+  const { selected, togglePractice, lookupComposed } = useContext(SelectionContext)
   const isChecked = selected.has(p.id)
+  // Phase 4 Slice 3 Phase D: already-composed lookup. Computes the
+  // dedup key from this row's fields and consults the parent-level
+  // map of currently-composed practices for (problem, timing).
+  const dk = dedupKey(
+    p.common_name_of_input,
+    p.ai_concentration,
+    p.formulation_type,
+    p.application_method,
+  )
+  const composedEntry = lookupComposed(problemName, timing, dk)
+  const addedBadge = !!composedEntry
   // Within an OR group the parent block's checkbox controls selection;
   // the inner row doesn't show its own ring either, to keep the
   // visual a single contiguous group selection state.
   const ringClass = showCheckbox && isChecked ? 'ring-2 ring-emerald-500' : ''
   return (
-    <div className={`border ${l0Tint(p.l0)} ${ringClass} rounded-md px-3 py-2 flex gap-2`}>
+    <div className={`border ${l0Tint(p.l0)} ${ringClass} ${addedBadge ? 'bg-emerald-50/60' : ''} rounded-md px-3 py-2 flex gap-2`}>
       {showCheckbox && (
         <input
           type="checkbox"
-          checked={isChecked}
+          checked={isChecked || addedBadge}
           onChange={() => togglePractice(p.id)}
-          className="mt-1 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+          disabled={addedBadge}
+          className="mt-1 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0 disabled:cursor-not-allowed disabled:opacity-70"
           aria-label="Select practice"
         />
       )}
@@ -783,6 +859,23 @@ function PracticeRow({ p, showCheckbox = true }: { p: LibraryPractice; showCheck
         {p.l0 && (
           <span className="font-mono text-[10px] uppercase tracking-wide text-slate-500 shrink-0 pt-0.5">
             {p.l0}{p.l2 ? ` · ${p.l2}` : ''}
+          </span>
+        )}
+        {addedBadge && (
+          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
+            ✓ Added
+          </span>
+        )}
+        {addedBadge && composedEntry?.source === 'LABEL_CLAIM' && (
+          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded"
+            title="Added via CIBRC Label Claim picker">
+            via Label Claim
+          </span>
+        )}
+        {addedBadge && composedEntry?.source === 'ADVISORY_LIBRARY' && (
+          <span className="text-[10px] bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded"
+            title="Added via SA Advisory Library picker">
+            via Advisory
           </span>
         )}
         {p.and_group >= 1 && (
