@@ -26,8 +26,44 @@ const SelectionContext = createContext<SelectionCtx>({
 // Lets SE/CA/CM-EDIT see every curated practice per problem + stage +
 // timing, with OR / AND relations and L0 categories clearly marked.
 // Checkbox selection + "Add to recommendation" compose flow is Phase 3.
+//
+// Phase 4 Slice 3 Phase B (2026-12-07): added a source toggle at the
+// top of the page — Advisory Library | Label Claim — so SE can also
+// browse CIBRC regulatory-approved molecules. Within Label Claim, a
+// chemistry sub-tab (Insecticides for MVP, Fungicides/Herbicides/
+// Acaricides when their doc types ship), a crop dropdown, a pest
+// dropdown with Pest-level / Crop-level view toggle, and a flat list
+// of molecule rows with checkboxes. The Add button is 3-way for
+// relationships (Independent / OR group / AND group) — compose to
+// SpRecommendation is Phase C of Slice 3, not yet wired.
 
 interface CropRef { cosh_id: string; name_en: string }
+interface PestRef { cosh_id: string; name_en: string; full_name_en: string }
+interface ChemistryClassRef { value: string; label: string }
+interface LabelClaimRow {
+  id: string
+  chemistry_class: string
+  crop_cosh_id: string | null
+  crop_name_raw: string | null
+  pest_cosh_id: string | null
+  pest_name_raw: string | null
+  common_name_of_input: string | null
+  common_name_cosh_id: string | null
+  ai_concentration: string | null
+  formulation_type: string | null
+  ai_dosage: string | null
+  ai_dosage_unit: string | null
+  formulation_dosage: string | null
+  formulation_dosage_unit: string | null
+  application_method: string | null
+  waiting_period_days: number | null
+  volume_per_plant: string | null
+  volume_per_plant_unit: string | null
+  dosage_note: string | null
+  cosh_match_notes: string | null
+}
+
+type SourceTab = 'advisory' | 'label-claim'
 
 interface LibraryPractice {
   id: string
@@ -57,6 +93,8 @@ interface LibraryPayload {
 export default function AdvisoryLibraryPage() {
   const client = getClient()
   const clientId = client?.id
+
+  const [source, setSource] = useState<SourceTab>('advisory')
 
   const [crops, setCrops] = useState<CropRef[]>([])
   const [cropsLoading, setCropsLoading] = useState(true)
@@ -161,11 +199,40 @@ export default function AdvisoryLibraryPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Advisory Library</h1>
         <p className="text-slate-500 text-sm mt-0.5">
-          SA-curated practices per problem. Pick a crop, tick the
-          practices you want, then Add to recommendation.
+          {source === 'advisory'
+            ? 'SA-curated practices per problem. Pick a crop, tick the practices you want, then Add to recommendation.'
+            : 'CIBRC-approved molecules per pest + crop. Pick a crop + pest, tick molecules, then Add as OR / AND / Independent.'}
         </p>
       </div>
 
+      {/* Source tabs */}
+      <div className="border-b border-slate-200 flex gap-1">
+        <button
+          onClick={() => setSource('advisory')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            source === 'advisory'
+              ? 'border-blue-600 text-blue-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}>
+          Advisory Library
+        </button>
+        <button
+          onClick={() => setSource('label-claim')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            source === 'label-claim'
+              ? 'border-blue-600 text-blue-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}>
+          Label Claim
+        </button>
+      </div>
+
+      {source === 'label-claim' && clientId && (
+        <LabelClaimBrowser clientId={clientId} />
+      )}
+
+      {source === 'advisory' && (
+      <>
       <div className="bg-white border border-slate-200 rounded-xl p-5">
         <div className="flex items-end gap-3 flex-wrap">
           <label className="block flex-1 max-w-sm">
@@ -256,6 +323,8 @@ export default function AdvisoryLibraryPage() {
           onClose={() => setShowPreview(false)}
           onComposed={clearSelection}
         />
+      )}
+      </>
       )}
     </div>
   )
@@ -765,5 +834,307 @@ function PracticeRow({ p, showCheckbox = true }: { p: LibraryPractice; showCheck
       })()}
       </div>
     </div>
+  )
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════
+// Label Claim browser (Phase 4 Slice 3 Phase B, 2026-12-07)
+//
+// Sibling to the Advisory Library browser above. Flat per-pest list of
+// CIBRC-approved molecules. User flow:
+//   1. Pick chemistry sub-tab (just Insecticides for MVP)
+//   2. Pick crop → pest dropdown populates
+//   3. Pest-level view (default) shows rows for that pest; Crop-level
+//      shows all rows for the crop + a "approved for X pest" chip on
+//      each row (fallback when SE has a specific molecule in mind).
+//   4. Multi-select molecules with checkboxes.
+//   5. Add: 3-way button for Independent / OR group / AND group.
+//      (Phase B stops here — Add is disabled with a "Phase C" tooltip;
+//       Phase C will wire the compose into SpRecommendation.)
+// ═══════════════════════════════════════════════════════════════════════
+
+type LCViewMode = 'by-pest' | 'by-crop'
+
+function LabelClaimBrowser({ clientId }: { clientId: string }) {
+  const [chemistryClasses, setChemistryClasses] = useState<ChemistryClassRef[]>([])
+  const [chemistryClass, setChemistryClass] = useState<string>('INSECTICIDE')
+  const [crops, setCrops] = useState<CropRef[]>([])
+  const [cropId, setCropId] = useState<string>('')
+  const [pests, setPests] = useState<PestRef[]>([])
+  const [pestId, setPestId] = useState<string>('')
+  const [viewMode, setViewMode] = useState<LCViewMode>('by-pest')
+  const [rows, setRows] = useState<LabelClaimRow[]>([])
+  const [loading, setLoading] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+
+  // 1. Chemistry classes load once.
+  useEffect(() => {
+    api.get<ChemistryClassRef[]>(
+      `/client/${clientId}/advisory-library/label-claim/chemistry-classes`
+    ).then(r => {
+      setChemistryClasses(r.data)
+      if (r.data.length && !r.data.find(c => c.value === chemistryClass)) {
+        setChemistryClass(r.data[0].value)
+      }
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientId])
+
+  // 2. Crops reload when chemistry changes.
+  useEffect(() => {
+    if (!chemistryClass) return
+    setCropId('')
+    setPestId('')
+    setRows([])
+    api.get<CropRef[]>(
+      `/client/${clientId}/advisory-library/label-claim/crops`,
+      { params: { chemistry_class: chemistryClass } },
+    ).then(r => setCrops(r.data))
+  }, [clientId, chemistryClass])
+
+  // 3. Pests reload when crop changes.
+  useEffect(() => {
+    if (!cropId) { setPests([]); setPestId(''); setRows([]); return }
+    api.get<PestRef[]>(
+      `/client/${clientId}/advisory-library/label-claim/pests`,
+      { params: { crop_cosh_id: cropId, chemistry_class: chemistryClass } },
+    ).then(r => setPests(r.data))
+    setPestId('')
+    setRows([])
+  }, [clientId, cropId, chemistryClass])
+
+  // 4. Rows load based on view mode + selections.
+  useEffect(() => {
+    setSelected(new Set())
+    if (!cropId) { setRows([]); return }
+    if (viewMode === 'by-pest' && !pestId) { setRows([]); return }
+    setLoading(true)
+    const url = viewMode === 'by-pest'
+      ? `/client/${clientId}/advisory-library/label-claim/by-pest`
+      : `/client/${clientId}/advisory-library/label-claim/by-crop`
+    const params: Record<string, string> = {
+      crop_cosh_id: cropId,
+      chemistry_class: chemistryClass,
+    }
+    if (viewMode === 'by-pest') params.pest_cosh_id = pestId
+    api.get<LabelClaimRow[]>(url, { params })
+      .then(r => setRows(r.data))
+      .finally(() => setLoading(false))
+  }, [clientId, chemistryClass, cropId, pestId, viewMode])
+
+  function toggleRow(id: string) {
+    setSelected(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })
+  }
+
+  function clearSel() { setSelected(new Set()) }
+
+  return (
+    <div className="space-y-5">
+      {/* Chemistry sub-tabs (currently just Insecticides, structure grows) */}
+      {chemistryClasses.length > 1 && (
+        <div className="flex gap-1 border-b border-slate-100">
+          {chemistryClasses.map(cc => (
+            <button
+              key={cc.value}
+              onClick={() => setChemistryClass(cc.value)}
+              className={`px-3 py-1.5 text-xs font-medium border-b-2 -mb-px ${
+                chemistryClass === cc.value
+                  ? 'border-emerald-600 text-emerald-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}>
+              {cc.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Crop + pest pickers */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-end gap-3 flex-wrap">
+          <label className="block flex-1 max-w-sm">
+            <span className="text-xs font-medium text-slate-700">Crop</span>
+            <select
+              value={cropId}
+              onChange={e => setCropId(e.target.value)}
+              disabled={crops.length === 0}
+              className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
+              <option value="">
+                {crops.length === 0 ? 'No crops published yet' : '— Select crop —'}
+              </option>
+              {crops.map(c => (
+                <option key={c.cosh_id} value={c.cosh_id}>{c.name_en}</option>
+              ))}
+            </select>
+          </label>
+          {cropId && (
+            <label className="block flex-1 max-w-sm">
+              <span className="text-xs font-medium text-slate-700">Pest</span>
+              <select
+                value={pestId}
+                onChange={e => setPestId(e.target.value)}
+                disabled={pests.length === 0}
+                className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
+                <option value="">
+                  {pests.length === 0 ? 'No pests resolved' : '— Select pest —'}
+                </option>
+                {pests.map(p => (
+                  <option key={p.cosh_id} value={p.cosh_id}>{p.name_en}</option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+
+        {/* View toggle */}
+        {cropId && (
+          <div className="flex items-center gap-4 text-xs">
+            <span className="text-slate-500">View:</span>
+            <button
+              onClick={() => setViewMode('by-pest')}
+              className={`font-medium ${
+                viewMode === 'by-pest'
+                  ? 'text-emerald-700 underline'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}>
+              Pest-level
+            </button>
+            <span className="text-slate-300">|</span>
+            <button
+              onClick={() => setViewMode('by-crop')}
+              className={`font-medium ${
+                viewMode === 'by-crop'
+                  ? 'text-emerald-700 underline'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}>
+              Crop-level (all molecules)
+            </button>
+            {rows.length > 0 && (
+              <span className="text-slate-400 ml-auto">{rows.length} rows</span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Sticky selection bar (3-way Add; Phase C will wire compose) */}
+      {selected.size > 0 && (
+        <div className="sticky top-2 z-10 bg-emerald-600 text-white rounded-xl px-4 py-2.5 flex items-center justify-between shadow">
+          <div className="text-sm">
+            <span className="font-semibold">{selected.size}</span>
+            {' '}molecule{selected.size === 1 ? '' : 's'} selected
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={clearSel}
+              className="text-xs text-emerald-100 hover:text-white underline mr-2">
+              Clear
+            </button>
+            <button
+              disabled
+              title="Phase C — compose into SpRecommendation (not yet wired)"
+              className="text-xs bg-white/40 text-white/70 font-medium px-3 py-1.5 rounded cursor-not-allowed">
+              Add as Independent
+            </button>
+            <button
+              disabled
+              title="Phase C — farmer picks ONE from the group"
+              className="text-xs bg-white/40 text-white/70 font-medium px-3 py-1.5 rounded cursor-not-allowed">
+              Add as OR group
+            </button>
+            <button
+              disabled
+              title="Phase C — farmer applies ALL together (tank mix)"
+              className="text-xs bg-white/40 text-white/70 font-medium px-3 py-1.5 rounded cursor-not-allowed">
+              Add as AND group
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Rows */}
+      {loading && (
+        <p className="text-center py-12 text-slate-400 text-sm">Loading molecules…</p>
+      )}
+      {!loading && cropId && (viewMode === 'by-pest' ? pestId : true) && rows.length === 0 && (
+        <p className="text-center py-12 text-slate-400 text-sm">
+          No label-claim molecules for this selection.
+        </p>
+      )}
+      {!loading && rows.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl divide-y">
+          {rows.map(r => (
+            <LabelClaimRowCard
+              key={r.id}
+              row={r}
+              selected={selected.has(r.id)}
+              showPestChip={viewMode === 'by-crop'}
+              onToggle={() => toggleRow(r.id)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+
+function LabelClaimRowCard({ row, selected, showPestChip, onToggle }: {
+  row: LabelClaimRow
+  selected: boolean
+  showPestChip: boolean
+  onToggle: () => void
+}) {
+  const parts: string[] = []
+  if (row.ai_concentration) parts.push(`a.i. ${row.ai_concentration}%`)
+  if (row.formulation_type) parts.push(row.formulation_type)
+  const dose = row.formulation_dosage && row.formulation_dosage_unit
+    ? `${row.formulation_dosage} ${row.formulation_dosage_unit}`
+    : null
+  return (
+    <label className={`flex gap-3 px-4 py-3 cursor-pointer transition-colors ${
+      selected ? 'bg-emerald-50' : 'hover:bg-slate-50'
+    }`}>
+      <input
+        type="checkbox"
+        checked={selected}
+        onChange={onToggle}
+        className="mt-1 h-4 w-4 accent-emerald-600"
+      />
+      <div className="flex-1 min-w-0">
+        <div className="flex items-baseline gap-2 flex-wrap">
+          <span className="font-medium text-slate-900 text-sm">
+            {row.common_name_of_input || <em className="text-slate-400">(no molecule)</em>}
+          </span>
+          {parts.length > 0 && (
+            <span className="text-xs text-slate-500">{parts.join(' · ')}</span>
+          )}
+          {showPestChip && row.pest_name_raw && (
+            <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+              Approved for: {row.pest_name_raw}
+            </span>
+          )}
+          {!row.common_name_cosh_id && (
+            <span className="text-[10px] bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded"
+              title="Molecule not resolved against Cosh — may need an alias addition">
+              unmatched
+            </span>
+          )}
+        </div>
+        <div className="text-xs text-slate-600 mt-0.5 flex gap-3 flex-wrap">
+          {dose && <span><strong>Dose:</strong> {dose}</span>}
+          {row.application_method && <span><strong>Method:</strong> {row.application_method}</span>}
+          {row.waiting_period_days != null && (
+            <span><strong>Waiting:</strong> {row.waiting_period_days}d</span>
+          )}
+        </div>
+        {row.dosage_note && (
+          <div className="text-xs text-slate-500 italic mt-1">{row.dosage_note}</div>
+        )}
+      </div>
+    </label>
   )
 }
