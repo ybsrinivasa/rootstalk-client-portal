@@ -20,7 +20,7 @@ interface SelectionCtx {
   // crop's DRAFT SpRec. null = not composed, or no composed-state
   // data loaded yet.
   lookupComposed: (problemName: string, timing: string, dkey: string) =>
-    { source: string | null } | null
+    { source: string | null; sp_status: string | null } | null
 }
 const SelectionContext = createContext<SelectionCtx>({
   selected: new Set(),
@@ -124,7 +124,7 @@ export default function AdvisoryLibraryPage() {
   // Phase 4 Slice 3 Phase D: bulk composed-state for this crop. Each
   // entry is keyed on (problem_name_lower, timing_lower, dedup_key)
   // for fast per-row lookup. Refetched when the crop changes.
-  const [composedByCrop, setComposedByCrop] = useState<Map<string, { source: string | null }>>(new Map())
+  const [composedByCrop, setComposedByCrop] = useState<Map<string, { source: string | null; sp_status: string | null }>>(new Map())
   useEffect(() => {
     if (!clientId || !cropId) { setComposedByCrop(new Map()); return }
     api.get<{
@@ -132,6 +132,7 @@ export default function AdvisoryLibraryPage() {
         problem_name: string
         timeline_band: string
         source: string | null
+        sp_status: string | null
         dedup_key: {
           common_name: string
           ai_concentration: string
@@ -142,7 +143,7 @@ export default function AdvisoryLibraryPage() {
     }>(`/client/${clientId}/advisory-library/composed-state-by-crop`, {
       params: { crop_cosh_id: cropId },
     }).then(r => {
-      const m = new Map<string, { source: string | null }>()
+      const m = new Map<string, { source: string | null; sp_status: string | null }>()
       for (const e of r.data.composed) {
         const k = [
           (e.problem_name || '').trim().toLowerCase(),
@@ -154,7 +155,7 @@ export default function AdvisoryLibraryPage() {
             e.dedup_key.application_method,
           ),
         ].join('||')
-        if (!m.has(k)) m.set(k, { source: e.source })
+        if (!m.has(k)) m.set(k, { source: e.source, sp_status: e.sp_status })
       }
       setComposedByCrop(m)
     }).catch(() => setComposedByCrop(new Map()))
@@ -612,6 +613,11 @@ interface ComposeResult {
     practice_count: number
   }[]
   unresolved_problems: string[]
+  blocked_by_active?: {
+    problem_name: string
+    problem_cosh_id: string
+    active_sp_id: string
+  }[]
   totals: {
     recommendations: number
     timelines: number
@@ -673,11 +679,44 @@ function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
     }
   }
 
+  // When a blocked problem is "Start new version"ed: clone-to-draft on
+  // the active_sp_id, then re-compose the whole payload. The composer
+  // is idempotent (dedup by element key), so previously-created DRAFTs
+  // in `result.created` won't duplicate.
+  async function handleStartNewVersion(activeSpId: string) {
+    setSubmitting(true)
+    setError(null)
+    try {
+      await api.post(
+        `/client/${clientId}/sp-recommendations/${activeSpId}/clone-to-draft`,
+        {},
+      )
+      const problems = buildPayload(library, selectedIds)
+      const { data } = await api.post<ComposeResult>(
+        `/client/${clientId}/advisory-library/compose`,
+        { crop_cosh_id: library.crop.cosh_id, problems },
+      )
+      setResult(data)
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Could not start a new version.'
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   // After a successful compose, render the success state instead of
   // the preview — dismissing it closes the panel AND clears the
   // selection in the parent (onComposed callback).
   if (result) {
     const anyUnresolved = result.unresolved_problems.length > 0
+    const anyBlocked = (result.blocked_by_active?.length || 0) > 0
     return (
       <div
         className="fixed inset-0 bg-slate-900/50 z-40 flex items-end md:items-center justify-center p-4"
@@ -734,6 +773,29 @@ function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
                   These problems don&apos;t match a &quot;{library.crop.name_en} - X&quot; entry in the Cosh
                   biological_names catalog. Add them to Cosh (or rename in the uploaded doc) and re-try.
                 </p>
+              </div>
+            )}
+            {anyBlocked && (
+              <div className="bg-rose-50 border border-rose-200 rounded-md px-3 py-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-rose-800 mb-1">
+                  Blocked — advisory is Active
+                </h4>
+                <p className="text-xs text-rose-700 mb-2">
+                  These problems already have a Published advisory. Start a new version to add practices on top of the live one.
+                </p>
+                <ul className="text-sm text-rose-900 space-y-2">
+                  {(result.blocked_by_active || []).map(b => (
+                    <li key={b.problem_cosh_id} className="flex items-center justify-between gap-3">
+                      <span className="font-medium">{b.problem_name}</span>
+                      <button
+                        onClick={() => handleStartNewVersion(b.active_sp_id)}
+                        disabled={submitting}
+                        className="text-xs bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 text-white font-medium px-3 py-1 rounded-md">
+                        {submitting ? 'Starting…' : 'Start new version'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>
@@ -1022,6 +1084,7 @@ interface ComposedStateEntry {
 
 interface ComposedStateResponse {
   sp_rec_id: string | null
+  sp_status: string | null
   timeline_id: string | null
   composed: ComposedStateEntry[]
 }
@@ -1080,6 +1143,10 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
     message: string
   } | null>(null)
   const [composedState, setComposedState] = useState<ComposedStateResponse | null>(null)
+  const [activeBlock, setActiveBlock] = useState<{
+    active_sp_id: string
+    pending_group_type: GroupType
+  } | null>(null)
 
   async function refreshComposedState(
     cid: string, pid: string, tb: string,
@@ -1217,46 +1284,80 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
     return () => clearTimeout(t)
   }, [toast])
 
+  async function doCompose(groupType: GroupType) {
+    const r = await api.post<ComposeResponse>(
+      `/client/${clientId}/advisory-library/label-claim/compose`,
+      {
+        crop_cosh_id: cropId,
+        pest_cosh_id: pestId,
+        timeline_band: timeline,
+        group_type: groupType,
+        library_ids: Array.from(selected),
+      },
+    )
+    const { composed, duplicates } = r.data
+    const n = composed.length
+    const d = duplicates.length
+    const parts: string[] = []
+    if (n > 0) {
+      parts.push(`Added ${n} practice${n === 1 ? '' : 's'}`)
+      if (groupType !== 'INDEPENDENT' && n >= 2) {
+        parts.push(`(${groupType} group)`)
+      }
+    }
+    if (d > 0) {
+      parts.push(`${d} duplicate${d === 1 ? '' : 's'} skipped`)
+    }
+    setToast({
+      kind: n > 0 ? 'success' : 'error',
+      message: parts.join(' · ') || 'Nothing added',
+    })
+    clearSel()
+    await refreshComposedState(cropId, pestId, timeline)
+  }
+
   async function compose(groupType: GroupType) {
     if (selected.size === 0 || !cropId || !pestId || composing) return
     setComposing(true)
     try {
-      const r = await api.post<ComposeResponse>(
-        `/client/${clientId}/advisory-library/label-claim/compose`,
-        {
-          crop_cosh_id: cropId,
-          pest_cosh_id: pestId,
-          timeline_band: timeline,
-          group_type: groupType,
-          library_ids: Array.from(selected),
-        },
-      )
-      const { composed, duplicates } = r.data
-      const n = composed.length
-      const d = duplicates.length
-      const parts: string[] = []
-      if (n > 0) {
-        parts.push(`Added ${n} practice${n === 1 ? '' : 's'}`)
-        if (groupType !== 'INDEPENDENT' && n >= 2) {
-          parts.push(`(${groupType} group)`)
-        }
-      }
-      if (d > 0) {
-        parts.push(`${d} duplicate${d === 1 ? '' : 's'} skipped`)
-      }
-      setToast({
-        kind: n > 0 ? 'success' : 'error',
-        message: parts.join(' · ') || 'Nothing added',
-      })
-      clearSel()
-      // Refresh composed-state so the rows we just added immediately
-      // render with the "Added" badge + any new OR/AND group colors.
-      await refreshComposedState(cropId, pestId, timeline)
+      await doCompose(groupType)
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: { message?: string } } } }
+      const e = err as { response?: { data?: { detail?: { code?: string; message?: string; active_sp_id?: string } } } }
+      const detail = e.response?.data?.detail
+      // 422 advisory_is_active: advisory is Published. Show a blocking
+      // banner that lets the SE explicitly "Start new version" (which
+      // calls clone-to-draft then retries the same compose).
+      if (detail?.code === 'advisory_is_active' && detail.active_sp_id) {
+        setActiveBlock({
+          active_sp_id: detail.active_sp_id,
+          pending_group_type: groupType,
+        })
+      } else {
+        setToast({
+          kind: 'error',
+          message: detail?.message || 'Compose failed. Try again.',
+        })
+      }
+    } finally {
+      setComposing(false)
+    }
+  }
+
+  async function handleStartNewVersion() {
+    if (!activeBlock) return
+    setComposing(true)
+    try {
+      await api.post(
+        `/client/${clientId}/sp-recommendations/${activeBlock.active_sp_id}/clone-to-draft`,
+        {},
+      )
+      const group = activeBlock.pending_group_type
+      setActiveBlock(null)
+      await doCompose(group)
+    } catch {
       setToast({
         kind: 'error',
-        message: e.response?.data?.detail?.message || 'Compose failed. Try again.',
+        message: 'Could not start a new version.',
       })
     } finally {
       setComposing(false)
@@ -1444,6 +1545,32 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
                   : 'bg-white/40 text-white/70 cursor-not-allowed'
               }`}>
               Add as AND group
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Advisory-is-Active block — persistent banner with an explicit
+          "Start new version" button. Does NOT auto-dismiss: the SE has
+          to take action or cancel. */}
+      {activeBlock && (
+        <div className="rounded-lg px-4 py-3 bg-rose-50 border border-rose-200 text-rose-900 text-sm">
+          <div className="font-medium mb-1">This advisory is Active.</div>
+          <div className="text-xs text-rose-800 mb-2">
+            To add more practices, start a new version. The current practices will be copied; you can then edit on top.
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleStartNewVersion}
+              disabled={composing}
+              className="text-xs bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 text-white font-medium px-3 py-1 rounded-md">
+              {composing ? 'Starting…' : 'Start new version'}
+            </button>
+            <button
+              onClick={() => setActiveBlock(null)}
+              disabled={composing}
+              className="text-xs text-rose-700 hover:text-rose-900 underline">
+              Cancel
             </button>
           </div>
         </div>
