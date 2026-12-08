@@ -112,6 +112,10 @@ export default function SpDetailPage() {
   const [cropName, setCropName] = useState('')
   const [timelines, setTimelines] = useState<Timeline[]>([])
   const [practiceMap, setPracticeMap] = useState<Record<string, Practice[]>>({})
+  // Per-practice Label Claim relevance chip ("PEST" | "CROP").
+  // Live-derived from CIBRC Label Claim library; omit → no chip.
+  // User call 2026-12-08.
+  const [labelClaimChips, setLabelClaimChips] = useState<Record<string, 'PEST' | 'CROP'>>({})
   const [readiness, setReadiness] = useState<PublishReadiness | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [expandedPractice, setExpandedPractice] = useState<string | null>(null)
@@ -189,6 +193,11 @@ export default function SpDetailPage() {
       if (tl.practices) seed[tl.id] = tl.practices
     }
     setPracticeMap(seed)
+    // Fetch Label Claim relevance chips in parallel (non-blocking).
+    api.get<{ chips: Record<string, 'PEST' | 'CROP'> }>(
+      `/client/${clientId}/sp-recommendations/${recId}/label-claim-chips`,
+    ).then(r => setLabelClaimChips(r.data.chips || {}))
+      .catch(() => setLabelClaimChips({}))
   }
 
   // Per-timeline practices with elements + server-resolved labels.
@@ -688,6 +697,18 @@ export default function SpDetailPage() {
                               <span className="text-sm text-slate-700 flex-1 min-w-0 truncate">
                                 {p.l2_type ? practiceShortLabel(p) : <span className="text-slate-400 italic">No sub-type</span>}
                               </span>
+                              {labelClaimChips[p.id] === 'PEST' && (
+                                <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-semibold"
+                                  title="CIBRC-approved for this crop + this pest">
+                                  Pest Label Claim
+                                </span>
+                              )}
+                              {labelClaimChips[p.id] === 'CROP' && (
+                                <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-semibold"
+                                  title="CIBRC-approved for this crop but for a different pest. SE's judgment extends the claim.">
+                                  Crop Label Claim
+                                </span>
+                              )}
                               {p.is_special_input && <span className="text-xs bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full">special</span>}
                               {p.is_brand_locked && <span className="text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full" title="Locked brand">🔒 locked</span>}
                               <span className="text-[11px] text-slate-400">
