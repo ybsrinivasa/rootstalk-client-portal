@@ -1209,13 +1209,14 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
     }
   }
 
-  // Add is enabled only when all prerequisites are set: picks exist +
-  // crop, pest, timeline all chosen. Pest-level view requires pestId;
-  // Crop-level view would need a different compose path (requires a
-  // different pest per pick, not yet in scope) — so for Phase C MVP
-  // Add is only enabled on Pest-level view.
+  // Add is enabled when all prerequisites are set: picks + crop +
+  // pest + timeline. Works on BOTH Pest-level and Crop-level views —
+  // user call 2026-12-08. Crop-level picks compose under the
+  // currently-selected pest from the dropdown; the molecule's
+  // "approved-for" pest stays as an audit annotation on the row
+  // (amber chip) so the SE is aware they're extending the claim.
   const addEnabled = selected.size > 0 && !!cropId && !!pestId
-    && !!timeline && !composing && viewMode === 'by-pest'
+    && !!timeline && !composing
 
   return (
     <div className="space-y-5">
@@ -1349,8 +1350,8 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
               onClick={() => compose('INDEPENDENT')}
               disabled={!addEnabled}
               title={
-                viewMode !== 'by-pest'
-                  ? 'Switch to Pest-level view to compose; Crop-level cross-pest picks are a future enhancement.'
+                !pestId
+                  ? 'Pick a pest from the dropdown above to compose under'
                   : 'Add each molecule as its own standalone practice'
               }
               className={`text-xs font-medium px-3 py-1.5 rounded ${
