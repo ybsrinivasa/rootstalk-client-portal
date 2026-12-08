@@ -504,27 +504,42 @@ function TimingBlock({ timing, problemName }: { timing: LibraryTiming; problemNa
 }
 
 function OrGroupBlock({ items, problemName, timing }: { items: LibraryPractice[]; problemName: string; timing: string }) {
-  const { selected, toggleGroup } = useContext(SelectionContext)
+  const { selected, toggleGroup, lookupComposed } = useContext(SelectionContext)
   const allIn = items.every(p => selected.has(p.id))
   const someIn = items.some(p => selected.has(p.id))
-  const ringClass = allIn ? 'ring-2 ring-emerald-500' : ''
+  // Phase D follow-up (2026-12-08): if every member of the group is
+  // already composed (per composed-state), show the group as "Added"
+  // too — pre-ticked disabled checkbox + chip on header. Prevents
+  // the user confusion of individual members showing ✓ Added but the
+  // group's own checkbox being empty.
+  const allAdded = items.every(p => !!lookupComposed(
+    problemName, timing,
+    dedupKey(p.common_name_of_input, p.ai_concentration, p.formulation_type, p.application_method),
+  ))
+  const ringClass = (allIn || allAdded) ? 'ring-2 ring-emerald-500' : ''
   const ids = items.map(p => p.id)
   return (
-    <div className={`border-l-2 border-sky-300 pl-3 py-1.5 pr-2 bg-sky-50/50 rounded-r ${ringClass}`}>
+    <div className={`border-l-2 border-sky-300 pl-3 py-1.5 pr-2 ${allAdded ? 'bg-emerald-50/60' : 'bg-sky-50/50'} rounded-r ${ringClass}`}>
       <div className="flex items-start gap-2">
         <input
           type="checkbox"
-          checked={allIn}
+          checked={allIn || allAdded}
+          disabled={allAdded}
           // Indeterminate state via a ref callback: React's checked prop
           // doesn't cover the tri-state visually, so we set the DOM flag.
-          ref={el => { if (el) el.indeterminate = someIn && !allIn }}
+          ref={el => { if (el) el.indeterminate = someIn && !allIn && !allAdded }}
           onChange={() => toggleGroup(ids)}
-          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0 disabled:opacity-70"
           aria-label="Select OR group"
         />
         <div className="flex-1 min-w-0">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-700 mb-1">
-            OR — pick one
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-700 mb-1 flex items-center gap-2">
+            <span>OR — pick one</span>
+            {allAdded && (
+              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold normal-case tracking-normal">
+                ✓ Added
+              </span>
+            )}
           </div>
           <div className="space-y-1.5">
             {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false}
@@ -537,25 +552,35 @@ function OrGroupBlock({ items, problemName, timing }: { items: LibraryPractice[]
 }
 
 function AndGroupBlock({ items, problemName, timing }: { items: LibraryPractice[]; problemName: string; timing: string }) {
-  const { selected, toggleGroup } = useContext(SelectionContext)
+  const { selected, toggleGroup, lookupComposed } = useContext(SelectionContext)
   const allIn = items.every(p => selected.has(p.id))
   const someIn = items.some(p => selected.has(p.id))
-  const ringClass = allIn ? 'ring-2 ring-violet-500' : ''
+  const allAdded = items.every(p => !!lookupComposed(
+    problemName, timing,
+    dedupKey(p.common_name_of_input, p.ai_concentration, p.formulation_type, p.application_method),
+  ))
+  const ringClass = (allIn || allAdded) ? 'ring-2 ring-violet-500' : ''
   const ids = items.map(p => p.id)
   return (
-    <div className={`border-l-2 border-violet-300 pl-3 py-1.5 pr-2 bg-violet-50/40 rounded-r ${ringClass}`}>
+    <div className={`border-l-2 border-violet-300 pl-3 py-1.5 pr-2 ${allAdded ? 'bg-emerald-50/60' : 'bg-violet-50/40'} rounded-r ${ringClass}`}>
       <div className="flex items-start gap-2">
         <input
           type="checkbox"
-          checked={allIn}
-          ref={el => { if (el) el.indeterminate = someIn && !allIn }}
+          checked={allIn || allAdded}
+          disabled={allAdded}
+          ref={el => { if (el) el.indeterminate = someIn && !allIn && !allAdded }}
           onChange={() => toggleGroup(ids)}
-          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500 cursor-pointer shrink-0"
+          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500 cursor-pointer shrink-0 disabled:opacity-70"
           aria-label="Select AND bundle"
         />
         <div className="flex-1 min-w-0">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-violet-700 mb-1">
-            AND — apply together
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-violet-700 mb-1 flex items-center gap-2">
+            <span>AND — apply together</span>
+            {allAdded && (
+              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold normal-case tracking-normal">
+                ✓ Added
+              </span>
+            )}
           </div>
           <div className="space-y-1.5">
             {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false}
