@@ -116,6 +116,28 @@ export default function SpDetailPage() {
   // Live-derived from CIBRC Label Claim library; omit → no chip.
   // User call 2026-12-08.
   const [labelClaimChips, setLabelClaimChips] = useState<Record<string, 'PEST' | 'CROP'>>({})
+
+  // IPM sequence rank for a composed Practice. Lower = more
+  // conservative/preventive, higher = more chemistry. Drives the
+  // display-time sort inside each Timeline (user call 2026-12-08):
+  //   1 General Instructions · 2 Non-Input (ITKs)
+  //   3 Fertilizers/Manures  · 4 Insect Traps
+  //   5 Biocontrol Agents    · 6 Microbial Pesticides
+  //   7 Botanical Pesticides · 8 Other Pesticides
+  //   9 Chemical Pesticides / Herbicides
+  function practiceSequenceRank(p: Practice): number {
+    if (p.l0_type === 'INSTRUCTION') return 1
+    if (p.l0_type === 'NON_INPUT') return 2
+    const l2 = p.l2_type || ''
+    if (['CHEMICAL_FERTILIZER_PRODUCTS', 'BIOFERTILIZERS', 'MANURES'].includes(l2)) return 3
+    if (l2 === 'INSECT_TRAPS') return 4
+    if (l2 === 'INSECT_BIOCONTROL_AGENTS') return 5
+    if (l2 === 'MICROBIAL_PESTICIDES') return 6
+    if (l2 === 'BOTANICAL_PESTICIDES') return 7
+    if (l2 === 'OTHER_PESTICIDES') return 8
+    if (l2 === 'CHEMICAL_PESTICIDES' || l2 === 'CHEMICAL_HERBICIDES') return 9
+    return 50
+  }
   const [readiness, setReadiness] = useState<PublishReadiness | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [expandedPractice, setExpandedPractice] = useState<string | null>(null)
@@ -685,7 +707,13 @@ export default function SpDetailPage() {
                     ) : practiceMap[tl.id].length === 0 ? (
                       <p className="text-xs text-slate-400 py-3">No practices yet.</p>
                     ) : (
-                      practiceMap[tl.id].map(p => {
+                      practiceMap[tl.id]
+                        .slice()
+                        .sort((a, b) =>
+                          practiceSequenceRank(a) - practiceSequenceRank(b)
+                          || (a.display_order || 0) - (b.display_order || 0)
+                        )
+                        .map(p => {
                         const isPExpanded = expandedPractice === p.id
                         const hasElements = (p.elements?.length || 0) > 0
                         return (

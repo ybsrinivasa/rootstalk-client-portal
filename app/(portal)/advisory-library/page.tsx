@@ -466,7 +466,17 @@ function TimingBlock({ timing, problemName }: { timing: LibraryTiming; problemNa
       }
     }
     if (orRun.length) out.push({ kind: 'or_group', items: orRun })
+    // IPM sequence sort (user call 2026-12-08): each group takes the
+    // min rank of its members; tie-break by original index so OR/AND
+    // identity + source_row ordering within a rank bucket stay
+    // stable. Pure display-layer — doesn't touch backend data.
     return out
+      .map((g, idx) => ({
+        ...g,
+        _rank: Math.min(...g.items.map(librarySequenceRank)),
+        _idx: idx,
+      }))
+      .sort((a, b) => a._rank - b._rank || a._idx - b._idx)
   }, [timing])
 
   return (
@@ -992,6 +1002,25 @@ interface ComposedStateResponse {
 }
 
 type GroupType = 'INDEPENDENT' | 'OR' | 'AND'
+
+
+// IPM sequence rank for an AL library Practice (string labels, not
+// canonical IDs). Mirrors the composed-Practice rank in the SP detail
+// page so both views order identically. User call 2026-12-08.
+function librarySequenceRank(p: LibraryPractice): number {
+  const l0 = (p.l0 || '').toLowerCase()
+  const l2 = (p.l2 || '').toLowerCase()
+  if (l0 === 'general information') return 1
+  if (l0 === 'non-input') return 2
+  if (l2.includes('fertilizer') || l2.includes('manure') || l2.includes('biofertilizer')) return 3
+  if (l2.includes('insect trap')) return 4
+  if (l2.includes('biocontrol')) return 5
+  if (l2.includes('microbial pesticide')) return 6
+  if (l2.includes('botanical pesticide')) return 7
+  if (l2.includes('other pesticide')) return 8
+  if (l2.includes('chemical pesticide') || l2.includes('chemical herbicide')) return 9
+  return 50
+}
 
 
 function dedupKey(
