@@ -118,13 +118,18 @@ export default function SpDetailPage() {
   // User call 2026-12-08.
   const [labelClaimChips, setLabelClaimChips] = useState<Record<string, 'PEST' | 'CROP'>>({})
 
-  // Per-practice brand-source chip (Phase 5 Chunk D + Phase 2 Chunk H).
+  // Per-practice brand-source chip (Phase 5 Chunk D + Phase 2 Chunks H/2b).
   // Lives alongside label-claim chips. Values:
   //   - OWN_BRAND         — brand's manufacturer in Client's linked
   //                         Cosh manufacturers.
   //   - RECOMMENDED_BRAND — brand in Client's Recommended set,
   //                         manufacturer NOT linked.
-  const [ownBrandChips, setOwnBrandChips] = useState<Record<string, 'OWN_BRAND' | 'RECOMMENDED_BRAND'>>({})
+  //   - STALE_BRAND       — brand attached but neither Own nor
+  //                         Recommended. CA may have removed from
+  //                         Recommended after attach, or SE manually
+  //                         set it. Farmer still sees the brand; chip
+  //                         is informational for the SE.
+  const [ownBrandChips, setOwnBrandChips] = useState<Record<string, 'OWN_BRAND' | 'RECOMMENDED_BRAND' | 'STALE_BRAND'>>({})
   // Phase 5 Chunk C follow-up (2026-12-09) — Client-scoped Brand
   // Image library fallback URL per OWN_BRAND practice. Keyed by
   // practice_id. Priority stack enforced at render: Practice.
@@ -239,7 +244,7 @@ export default function SpDetailPage() {
       .catch(() => setLabelClaimChips({}))
     // Fetch Own Brand chips + library image URLs in parallel.
     api.get<{
-      chips: Record<string, 'OWN_BRAND' | 'RECOMMENDED_BRAND'>
+      chips: Record<string, 'OWN_BRAND' | 'RECOMMENDED_BRAND' | 'STALE_BRAND'>
       images: Record<string, string>
     }>(
       `/client/${clientId}/sp-recommendations/${recId}/own-brand-chips`,
@@ -765,6 +770,12 @@ export default function SpDetailPage() {
                                 <span className="text-[10px] bg-violet-100 text-violet-800 px-2 py-0.5 rounded font-semibold"
                                   title="Recommended Brand auto-attached (brand in this Client's Recommended list)">
                                   Recommended Brand
+                                </span>
+                              )}
+                              {ownBrandChips[p.id] === 'STALE_BRAND' && (
+                                <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-semibold"
+                                  title="Brand attached but no longer in Own or Recommended Brands. Farmer still sees it — clear or re-add the brand if needed.">
+                                  Stale Brand
                                 </span>
                               )}
                               {labelClaimChips[p.id] === 'PEST' && (
