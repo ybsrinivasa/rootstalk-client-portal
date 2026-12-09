@@ -1976,12 +1976,7 @@ function BrandListBrowser({ clientId }: { clientId: string }) {
       </div>
 
       {subTab === 'recommended-brands' && (
-        <div className="bg-slate-50 border border-slate-200 rounded-xl px-5 py-10 text-center">
-          <p className="text-sm text-slate-600 font-medium">Coming soon</p>
-          <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-            Phase 2 will let you search Cosh for brands you want to recommend to farmers (brands you don&apos;t manufacture). Picks will auto-attach to matching Input practices, same as Own Brands, with a per-client Lock toggle.
-          </p>
-        </div>
+        <RecommendedBrandsSubTab clientId={clientId} />
       )}
 
       {subTab === 'my-brands' && (
@@ -2291,6 +2286,247 @@ function BrandChoiceModal({
           </button>
         </div>
       </div>
+    </div>
+  )
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════
+// Recommended Brands sub-tab (Phase 5 Phase 2 Chunk F, 2026-12-09)
+//
+// CA-curated list of brands the client wants to recommend to farmers
+// (brands they do NOT manufacture, but advocate). Auto-attaches to
+// Input practices via the Phase 1 matcher, with a per-client Lock
+// toggle deciding whether farmer is pinned to the brand.
+//
+// Chunk F ships: list + Lock toggle + Remove. Add flow (molecule-first
+// cascade) lands in Chunk G.
+// ═══════════════════════════════════════════════════════════════════════
+
+interface RecommendedBrandRow extends OwnBrandRow {
+  added_at: string | null
+  added_by_name: string | null
+}
+
+function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
+  const [rows, setRows] = useState<RecommendedBrandRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [lock, setLock] = useState<boolean>(false)
+  const [lockSaving, setLockSaving] = useState(false)
+  const [filterL2, setFilterL2] = useState<string>('')
+  const [filterCommonName, setFilterCommonName] = useState<string>('')
+
+  async function reload() {
+    setLoading(true)
+    setError(null)
+    try {
+      const [listRes, lockRes] = await Promise.all([
+        api.get<RecommendedBrandRow[]>(
+          `/client/${clientId}/brand-list/recommended-brands`,
+        ),
+        api.get<{ lock_recommended_brands: boolean }>(
+          `/client/${clientId}/brand-list/recommended-lock`,
+        ),
+      ])
+      setRows(listRes.data)
+      setLock(lockRes.data.lock_recommended_brands)
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Could not load Recommended Brands.'
+      )
+      setRows([])
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { reload() /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [clientId])
+
+  async function toggleLock(next: boolean) {
+    setLockSaving(true)
+    try {
+      await api.put<{ lock_recommended_brands: boolean }>(
+        `/client/${clientId}/brand-list/recommended-lock`,
+        { lock: next },
+      )
+      setLock(next)
+    } catch {
+      // Keep previous state on failure
+    } finally {
+      setLockSaving(false)
+    }
+  }
+
+  async function handleRemove(brandCoshId: string, brandName: string) {
+    if (!confirm(`Remove "${brandName}" from Recommended Brands?\n\nAlready-attached practices keep their brand until you clear them manually per practice.`)) return
+    try {
+      await api.delete(
+        `/client/${clientId}/brand-list/recommended-brands/${brandCoshId}`,
+      )
+      setRows(prev => prev.filter(r => r.brand_cosh_id !== brandCoshId))
+    } catch {
+      // Silent — user retries
+    }
+  }
+
+  const l2Options = useMemo(() => {
+    const seen = new Map<string, number>()
+    for (const r of rows) {
+      if (r.l2) seen.set(r.l2, (seen.get(r.l2) || 0) + 1)
+    }
+    return Array.from(seen.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+  }, [rows])
+
+  const filteredRows = useMemo(() => {
+    const cnQ = filterCommonName.trim().toLowerCase()
+    return rows.filter(r => {
+      if (filterL2 && r.l2 !== filterL2) return false
+      if (cnQ && !(r.common_name || '').toLowerCase().includes(cnQ)) return false
+      return true
+    })
+  }, [rows, filterL2, filterCommonName])
+
+  return (
+    <div className="space-y-4">
+      {/* Header strip: Lock toggle + Add button */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-start justify-between gap-4 flex-wrap">
+        <div className="flex items-start gap-3">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={lock}
+              onChange={e => toggleLock(e.target.checked)}
+              disabled={lockSaving}
+              className="h-4 w-4 cursor-pointer"
+            />
+            <span className="text-sm font-medium text-slate-800">
+              Lock Recommended Brands
+              {lockSaving && <span className="text-xs text-slate-400 ml-2">saving…</span>}
+            </span>
+          </label>
+          <span className="text-xs text-slate-500 max-w-md">
+            {lock
+              ? 'ON — farmer is pinned to the Recommended brand on each practice. No alternative-brand picker on the PWA.'
+              : 'OFF — Recommended brand pre-fills on the practice but farmer can still browse alternatives via the Brands picker on the PWA.'}
+          </span>
+        </div>
+        <button
+          disabled
+          title="Add flow lands in Chunk G"
+          className="text-sm bg-slate-100 text-slate-400 font-medium px-4 py-1.5 rounded-md cursor-not-allowed">
+          + Add brand (Chunk G)
+        </button>
+      </div>
+
+      {loading && (
+        <p className="text-center py-12 text-slate-400 text-sm">Loading…</p>
+      )}
+      {!loading && error && (
+        <div className="bg-rose-50 border border-rose-200 rounded-lg px-4 py-3 text-sm text-rose-800">
+          {error}
+        </div>
+      )}
+      {!loading && !error && rows.length === 0 && (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl px-5 py-10 text-center">
+          <p className="text-sm text-slate-600 font-medium">No Recommended brands yet</p>
+          <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+            Use <span className="font-medium">+ Add brand</span> to curate the brands you&apos;d like to recommend to farmers alongside your Own Brands. (Add flow lands in Chunk G.)
+          </p>
+        </div>
+      )}
+      {!loading && !error && rows.length > 0 && (
+        <>
+          <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center gap-3 flex-wrap">
+            <div className="text-xs text-slate-500">
+              {filteredRows.length} of {rows.length} brand rows
+            </div>
+            <div className="flex items-center gap-1 flex-wrap">
+              <button
+                onClick={() => setFilterL2('')}
+                className={`text-xs px-2 py-1 rounded-full border transition-colors ${
+                  filterL2 === ''
+                    ? 'bg-slate-800 border-slate-800 text-white'
+                    : 'bg-white border-slate-300 text-slate-600 hover:border-slate-500'
+                }`}>
+                All L2
+              </button>
+              {l2Options.map(([l2, count]) => (
+                <button
+                  key={l2}
+                  onClick={() => setFilterL2(l2)}
+                  className={`text-xs px-2 py-1 rounded-full border transition-colors ${
+                    filterL2 === l2
+                      ? 'bg-slate-800 border-slate-800 text-white'
+                      : 'bg-white border-slate-300 text-slate-600 hover:border-slate-500'
+                  }`}>
+                  {humaniseEnum(l2)} · {count}
+                </button>
+              ))}
+            </div>
+            <label className="ml-auto flex items-center gap-2">
+              <span className="text-xs text-slate-600">Common name</span>
+              <input
+                type="text"
+                value={filterCommonName}
+                onChange={e => setFilterCommonName(e.target.value)}
+                placeholder="e.g. Imidacloprid"
+                className="text-xs border border-slate-300 rounded-md px-2 py-1 w-44"
+              />
+            </label>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 text-xs font-medium text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th className="text-left px-3 py-2">Brand Name</th>
+                  <th className="text-left px-3 py-2">Manufacturer</th>
+                  <th className="text-left px-3 py-2">L0 · L1 · L2</th>
+                  <th className="text-left px-3 py-2">Common Name</th>
+                  <th className="text-left px-3 py-2">AI · Formulation</th>
+                  <th className="text-left px-3 py-2">Added</th>
+                  <th className="text-left px-3 py-2 w-20">&nbsp;</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((r, i) => (
+                  <tr key={r.brand_cosh_id} className={i % 2 ? 'bg-slate-50/40' : 'bg-white'}>
+                    <td className="px-3 py-2 font-medium text-slate-900">{r.brand_name}</td>
+                    <td className="px-3 py-2 text-slate-700">{r.manufacturer_name || '—'}</td>
+                    <td className="px-3 py-2 text-xs text-slate-600">
+                      {humaniseEnum(r.l0)} · {humaniseEnum(r.l1)} · {humaniseEnum(r.l2)}
+                    </td>
+                    <td className="px-3 py-2 text-slate-800">{r.common_name || '—'}</td>
+                    <td className="px-3 py-2 text-xs text-slate-600">
+                      {r.ai_concentration ? `${r.ai_concentration}%` : '—'}
+                      {r.formulation ? ` · ${r.formulation}` : ''}
+                    </td>
+                    <td className="px-3 py-2 text-xs text-slate-500">
+                      {r.added_at ? new Date(r.added_at).toLocaleDateString() : '—'}
+                      {r.added_by_name && (
+                        <div className="text-[10px] text-slate-400">{r.added_by_name}</div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">
+                      <button
+                        onClick={() => handleRemove(r.brand_cosh_id, r.brand_name)}
+                        className="text-xs text-rose-600 hover:text-rose-800 underline">
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </div>
   )
 }
