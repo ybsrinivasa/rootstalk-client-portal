@@ -146,7 +146,12 @@ export default function AdvisoryLibraryPage() {
       const m = new Map<string, { source: string | null; sp_status: string | null }>()
       for (const e of r.data.composed) {
         const k = [
-          (e.problem_name || '').trim().toLowerCase(),
+          // Collapse internal whitespace on problem_name so agri-team
+          // vs Cosh spacing drift (`Mealy Bug` ↔ `Mealybug`, `Catface`
+          // ↔ `Cat Face`, `Sunscald` ↔ `Sun Scald`) still matches the
+          // library row. Mirrors _ws_collapse in the backend resolver
+          // (2026-12-09).
+          (e.problem_name || '').toLowerCase().replace(/\s+/g, ''),
           (e.timeline_band || '').trim().toLowerCase(),
           dedupKey(
             e.dedup_key.common_name,
@@ -164,7 +169,7 @@ export default function AdvisoryLibraryPage() {
   const lookupComposed = useMemo(
     () => (problemName: string, timing: string, dk: string) => {
       const k = [
-        problemName.trim().toLowerCase(),
+        problemName.toLowerCase().replace(/\s+/g, ''),
         timing.trim().toLowerCase(),
         dk,
       ].join('||')
