@@ -125,11 +125,25 @@ export default function SpDetailPage() {
   //   - RECOMMENDED_BRAND — brand in Client's Recommended set,
   //                         manufacturer NOT linked.
   //   - STALE_BRAND       — brand attached but neither Own nor
-  //                         Recommended. CA may have removed from
-  //                         Recommended after attach, or SE manually
-  //                         set it. Farmer still sees the brand; chip
-  //                         is informational for the SE.
-  const [ownBrandChips, setOwnBrandChips] = useState<Record<string, 'OWN_BRAND' | 'RECOMMENDED_BRAND' | 'STALE_BRAND'>>({})
+  //                         Recommended. Informational.
+  //   - PICK_BRAND        — INPUT practice with NO brand but matcher
+  //                         has candidates. Clickable — opens a
+  //                         per-practice resolver modal.
+  const [ownBrandChips, setOwnBrandChips] = useState<Record<string, 'OWN_BRAND' | 'RECOMMENDED_BRAND' | 'STALE_BRAND' | 'PICK_BRAND'>>({})
+  // Candidate count per PICK_BRAND practice — shown in chip tooltip.
+  const [pickBrandCandidates, setPickBrandCandidates] = useState<Record<string, number>>({})
+  // When SE clicks a PICK_BRAND chip, fetch candidates and open the
+  // per-practice resolver modal. Phase 2b inline-resolve flow.
+  const [resolveBrandPractice, setResolveBrandPractice] = useState<{
+    practice_id: string
+    options: Array<{ brand_cosh_id: string; brand_name: string; manufacturer_cosh_id: string; manufacturer_name: string | null; source?: string }>
+    common_name: string | null
+    ai_concentration: string | null
+    formulation_type: string | null
+    timeline: string | null
+  } | null>(null)
+  const [resolveBrandLoading, setResolveBrandLoading] = useState(false)
+  const [resolveBrandError, setResolveBrandError] = useState<string | null>(null)
   // Phase 5 Chunk C follow-up (2026-12-09) — Client-scoped Brand
   // Image library fallback URL per OWN_BRAND practice. Keyed by
   // practice_id. Priority stack enforced at render: Practice.
@@ -244,16 +258,19 @@ export default function SpDetailPage() {
       .catch(() => setLabelClaimChips({}))
     // Fetch Own Brand chips + library image URLs in parallel.
     api.get<{
-      chips: Record<string, 'OWN_BRAND' | 'RECOMMENDED_BRAND' | 'STALE_BRAND'>
+      chips: Record<string, 'OWN_BRAND' | 'RECOMMENDED_BRAND' | 'STALE_BRAND' | 'PICK_BRAND'>
       images: Record<string, string>
+      pick_brand_candidates?: Record<string, number>
     }>(
       `/client/${clientId}/sp-recommendations/${recId}/own-brand-chips`,
     ).then(r => {
       setOwnBrandChips(r.data.chips || {})
       setLibraryImages(r.data.images || {})
+      setPickBrandCandidates(r.data.pick_brand_candidates || {})
     }).catch(() => {
       setOwnBrandChips({})
       setLibraryImages({})
+      setPickBrandCandidates({})
     })
   }
 
@@ -448,6 +465,73 @@ export default function SpDetailPage() {
       loadReadiness()
     } catch (err: unknown) {
       alert(extractErrorMessage(err, 'Failed to delete timeline.'))
+    }
+  }
+
+  // Phase 2b (2026-12-09) — Inline-resolve for brand-less INPUT
+  // practices. Fetches brand candidates for the clicked practice and
+  // opens the resolver modal (reuses the Phase 2 BrandChoiceResolver
+  // defined below, scoped to a single practice).
+  async function handlePickBrand(practiceId: string) {
+    if (!clientId || !recId) return
+    setResolveBrandLoading(true)
+    setResolveBrandError(null)
+    try {
+      const r = await api.get<{
+        practice_id: string
+        timeline: string | null
+        common_name: string | null
+        ai_concentration: string | null
+        formulation_type: string | null
+        options: Array<{ brand_cosh_id: string; brand_name: string; manufacturer_cosh_id: string; manufacturer_name: string | null; source?: string }>
+      }>(
+        `/client/${clientId}/sp-recommendations/${recId}/practices/${practiceId}/brand-candidates`,
+      )
+      setResolveBrandPractice({
+        practice_id: r.data.practice_id,
+        timeline: r.data.timeline,
+        common_name: r.data.common_name,
+        ai_concentration: r.data.ai_concentration,
+        formulation_type: r.data.formulation_type,
+        options: r.data.options,
+      })
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setResolveBrandError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Could not fetch brand candidates.'
+      )
+    } finally {
+      setResolveBrandLoading(false)
+    }
+  }
+
+  async function commitBrandChoice(brandCoshId: string) {
+    if (!clientId || !resolveBrandPractice) return
+    setResolveBrandLoading(true)
+    try {
+      await api.post(
+        `/client/${clientId}/brand-list/resolve-choices`,
+        { choices: [{ practice_id: resolveBrandPractice.practice_id, brand_cosh_id: brandCoshId }] },
+      )
+      setResolveBrandPractice(null)
+      // Refresh so the new brand + chip show up inline.
+      loadTimelines()
+      loadReadiness()
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setResolveBrandError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Could not save brand choice.'
+      )
+    } finally {
+      setResolveBrandLoading(false)
     }
   }
 
@@ -777,6 +861,17 @@ export default function SpDetailPage() {
                                   title="Brand attached but no longer in Own or Recommended Brands. Farmer still sees it — clear or re-add the brand if needed.">
                                   Stale Brand
                                 </span>
+                              )}
+                              {ownBrandChips[p.id] === 'PICK_BRAND' && (
+                                <button
+                                  onClick={e => {
+                                    e.stopPropagation()
+                                    handlePickBrand(p.id)
+                                  }}
+                                  className="text-[10px] bg-sky-100 hover:bg-sky-200 text-sky-800 px-2 py-0.5 rounded font-semibold"
+                                  title={`${pickBrandCandidates[p.id] || 0} brand${pickBrandCandidates[p.id] === 1 ? '' : 's'} in your Own or Recommended lists match this molecule. Click to pick one.`}>
+                                  Pick a brand ({pickBrandCandidates[p.id] || 0})
+                                </button>
                               )}
                               {labelClaimChips[p.id] === 'PEST' && (
                                 <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-semibold"
@@ -1294,6 +1389,101 @@ export default function SpDetailPage() {
         practiceId={brandsPracticeId}
         onClose={() => setBrandsPracticeId(null)}
       />
+      {resolveBrandPractice && (
+        <PickBrandResolverModal
+          context={resolveBrandPractice}
+          busy={resolveBrandLoading}
+          error={resolveBrandError}
+          onCommit={commitBrandChoice}
+          onClose={() => { setResolveBrandPractice(null); setResolveBrandError(null) }}
+        />
+      )}
+    </div>
+  )
+}
+
+
+// Phase 2b (2026-12-09) — single-practice brand resolver modal. Opened
+// by the PICK_BRAND chip on brand-less INPUT practices. Scoped to one
+// practice; same visual shape as the compose-time BrandChoiceModal
+// (list of radio options with brand + manufacturer + source badge)
+// but adapted for the SpRec detail page.
+function PickBrandResolverModal({
+  context, busy, error, onCommit, onClose,
+}: {
+  context: {
+    practice_id: string
+    timeline: string | null
+    common_name: string | null
+    ai_concentration: string | null
+    formulation_type: string | null
+    options: Array<{ brand_cosh_id: string; brand_name: string; manufacturer_cosh_id: string; manufacturer_name: string | null; source?: string }>
+  }
+  busy: boolean
+  error: string | null
+  onCommit: (brandCoshId: string) => void
+  onClose: () => void
+}) {
+  const [pick, setPick] = useState<string>(context.options[0]?.brand_cosh_id || '')
+  return (
+    <div
+      className="fixed inset-0 bg-slate-900/50 z-50 flex items-end md:items-center justify-center p-4"
+      onClick={busy ? undefined : onClose}>
+      <div
+        className="bg-white rounded-xl max-w-xl w-full max-h-[85vh] overflow-y-auto"
+        onClick={e => e.stopPropagation()}>
+        <div className="sticky top-0 bg-white px-5 py-3 border-b border-slate-200">
+          <h3 className="text-base font-semibold text-slate-900">Pick a brand for this practice</h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {context.common_name || 'Practice'}
+            {context.ai_concentration ? ` · ${context.ai_concentration}%` : ''}
+            {context.formulation_type ? ` · ${context.formulation_type}` : ''}
+            {context.timeline ? ` · ${context.timeline}` : ''}
+          </p>
+        </div>
+        <div className="p-5 space-y-2">
+          {context.options.map(opt => (
+            <label key={opt.brand_cosh_id}
+              className="flex items-center gap-2 text-sm py-1 px-2 rounded hover:bg-slate-50 cursor-pointer">
+              <input
+                type="radio"
+                name={`pick-brand-${context.practice_id}`}
+                value={opt.brand_cosh_id}
+                checked={pick === opt.brand_cosh_id}
+                onChange={() => setPick(opt.brand_cosh_id)}
+                className="shrink-0"
+              />
+              <span className="font-medium text-slate-800">{opt.brand_name}</span>
+              <span className="text-slate-500 text-xs">· {opt.manufacturer_name || '—'}</span>
+              {opt.source === 'OWN' && (
+                <span className="text-[10px] bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded font-semibold ml-auto">Own</span>
+              )}
+              {opt.source === 'RECOMMENDED' && (
+                <span className="text-[10px] bg-violet-100 text-violet-700 px-1.5 py-0.5 rounded font-semibold ml-auto">Recommended</span>
+              )}
+            </label>
+          ))}
+          {error && (
+            <div className="bg-rose-50 border border-rose-200 rounded-md px-3 py-2 text-sm text-rose-800">
+              {error}
+            </div>
+          )}
+        </div>
+        <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3 flex items-center justify-end gap-3">
+          <button
+            onClick={onClose}
+            disabled={busy}
+            className="text-sm text-slate-600 hover:text-slate-900 underline disabled:text-slate-400">
+            Cancel
+          </button>
+          <button
+            onClick={() => onCommit(pick)}
+            disabled={busy || !pick}
+            className="text-sm bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white font-medium px-4 py-1.5 rounded-md">
+            {busy ? 'Saving…' : 'Attach brand'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
