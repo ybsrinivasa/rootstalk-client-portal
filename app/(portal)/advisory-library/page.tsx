@@ -2643,19 +2643,22 @@ function AddRecommendedBrandModal({
       .finally(() => setCommonNamesLoading(false))
   }, [clientId, selectedL2])
 
-  // Step 3 — Brands load when Common Name changes.
+  // Step 3 — Brands load when Common Name changes. `l2` is passed so
+  // the backend applies the per-L2 eligibility gate (Chunk J —
+  // Insect Traps / Biofertilizers etc. don't require ai/formulation,
+  // so their brands surface instead of being filtered out).
   useEffect(() => {
     setBrandFilter('')
-    if (!selectedCN) { setBrands([]); return }
+    if (!selectedCN || !selectedL2) { setBrands([]); return }
     setBrandsLoading(true)
     api.get<BrandOptionRow[]>(
       `/client/${clientId}/brand-list/brands-for-common-name`,
-      { params: { common_name_cosh_id: selectedCN } },
+      { params: { common_name_cosh_id: selectedCN, l2: selectedL2 } },
     )
       .then(r => setBrands(r.data))
       .catch(() => setBrands([]))
       .finally(() => setBrandsLoading(false))
-  }, [clientId, selectedCN])
+  }, [clientId, selectedCN, selectedL2])
 
   const filteredBrands = useMemo(() => {
     const q = brandFilter.trim().toLowerCase()
