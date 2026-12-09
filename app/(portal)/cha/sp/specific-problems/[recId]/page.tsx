@@ -117,6 +117,12 @@ export default function SpDetailPage() {
   // User call 2026-12-08.
   const [labelClaimChips, setLabelClaimChips] = useState<Record<string, 'PEST' | 'CROP'>>({})
 
+  // Per-practice Own Brand chip (Phase 5 Chunk D, 2026-12-09).
+  // Lives alongside label-claim chips. "OWN_BRAND" means the
+  // practice has a BRAND_NAME element pointing at a brand whose
+  // manufacturer is in the Client's linked Cosh manufacturers.
+  const [ownBrandChips, setOwnBrandChips] = useState<Record<string, 'OWN_BRAND'>>({})
+
   // IPM sequence rank for a composed Practice. Lower = more
   // conservative/preventive, higher = more chemistry. Drives the
   // display-time sort inside each Timeline (user call 2026-12-08):
@@ -220,6 +226,11 @@ export default function SpDetailPage() {
       `/client/${clientId}/sp-recommendations/${recId}/label-claim-chips`,
     ).then(r => setLabelClaimChips(r.data.chips || {}))
       .catch(() => setLabelClaimChips({}))
+    // Fetch Own Brand chips in parallel (non-blocking).
+    api.get<{ chips: Record<string, 'OWN_BRAND'> }>(
+      `/client/${clientId}/sp-recommendations/${recId}/own-brand-chips`,
+    ).then(r => setOwnBrandChips(r.data.chips || {}))
+      .catch(() => setOwnBrandChips({}))
   }
 
   // Per-timeline practices with elements + server-resolved labels.
@@ -725,6 +736,12 @@ export default function SpDetailPage() {
                               <span className="text-sm text-slate-700 flex-1 min-w-0 truncate">
                                 {p.l2_type ? practiceShortLabel(p) : <span className="text-slate-400 italic">No sub-type</span>}
                               </span>
+                              {ownBrandChips[p.id] === 'OWN_BRAND' && (
+                                <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded font-semibold"
+                                  title="Own Brand auto-attached (manufacturer linked to this Client)">
+                                  Own Brand
+                                </span>
+                              )}
                               {labelClaimChips[p.id] === 'PEST' && (
                                 <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-semibold"
                                   title="CIBRC-approved for this crop + this pest">

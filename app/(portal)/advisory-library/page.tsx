@@ -619,6 +619,24 @@ function l0Tint(l0: string | null) {
 
 // ─── Preview panel ───────────────────────────────────────────────────
 
+interface BrandOption {
+  brand_cosh_id: string
+  brand_name: string
+  manufacturer_cosh_id: string
+  manufacturer_name: string | null
+}
+
+interface BrandChoiceItem {
+  practice_id: string
+  sp_id?: string
+  problem_name?: string
+  timeline?: string
+  common_name?: string | null
+  ai_concentration?: string | null
+  formulation_type?: string | null
+  options: BrandOption[]
+}
+
 interface ComposeResult {
   created: {
     sp_id: string
@@ -633,6 +651,7 @@ interface ComposeResult {
     problem_cosh_id: string
     active_sp_id: string
   }[]
+  needs_brand_choice?: BrandChoiceItem[]
   totals: {
     recommendations: number
     timelines: number
@@ -728,10 +747,23 @@ function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
 
   // After a successful compose, render the success state instead of
   // the preview — dismissing it closes the panel AND clears the
-  // selection in the parent (onComposed callback).
+  // selection in the parent (onComposed callback). If any practices
+  // need a brand pick (multi-match), open the Brand Choice modal
+  // overlay BEFORE the success state so the SE resolves them first.
   if (result) {
     const anyUnresolved = result.unresolved_problems.length > 0
     const anyBlocked = (result.blocked_by_active?.length || 0) > 0
+    const brandChoiceItems = result.needs_brand_choice || []
+    if (brandChoiceItems.length > 0) {
+      return (
+        <BrandChoiceModal
+          clientId={clientId}
+          items={brandChoiceItems}
+          onDone={() => setResult(r => r ? { ...r, needs_brand_choice: [] } : r)}
+          onCancel={() => setResult(r => r ? { ...r, needs_brand_choice: [] } : r)}
+        />
+      )
+    }
     return (
       <div
         className="fixed inset-0 bg-slate-900/50 z-40 flex items-end md:items-center justify-center p-4"
@@ -1081,6 +1113,7 @@ interface ComposeResponse {
   timeline_id: string
   composed: Array<{ library_id: string; practice_id: string; common_name: string | null }>
   duplicates: Array<{ library_id: string; common_name: string | null; existing_practice_id: string }>
+  needs_brand_choice?: BrandChoiceItem[]
   relation_type: string
 }
 
@@ -1158,6 +1191,7 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
     message: string
   } | null>(null)
   const [composedState, setComposedState] = useState<ComposedStateResponse | null>(null)
+  const [brandChoices, setBrandChoices] = useState<BrandChoiceItem[]>([])
   const [activeBlock, setActiveBlock] = useState<{
     active_sp_id: string
     pending_group_type: GroupType
@@ -1310,7 +1344,7 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
         library_ids: Array.from(selected),
       },
     )
-    const { composed, duplicates } = r.data
+    const { composed, duplicates, needs_brand_choice } = r.data
     const n = composed.length
     const d = duplicates.length
     const parts: string[] = []
@@ -1328,6 +1362,9 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
       message: parts.join(' · ') || 'Nothing added',
     })
     clearSel()
+    if (needs_brand_choice && needs_brand_choice.length > 0) {
+      setBrandChoices(needs_brand_choice)
+    }
     await refreshComposedState(cropId, pestId, timeline)
   }
 
@@ -1563,6 +1600,18 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
             </button>
           </div>
         </div>
+      )}
+
+      {/* Brand-choice modal (Phase 5 Chunk D) — shown when compose
+          returns multi-match brand candidates for one or more
+          practices. SE picks one per row. */}
+      {brandChoices.length > 0 && (
+        <BrandChoiceModal
+          clientId={clientId}
+          items={brandChoices}
+          onDone={() => setBrandChoices([])}
+          onCancel={() => setBrandChoices([])}
+        />
       )}
 
       {/* Advisory-is-Active block — persistent banner with an explicit
@@ -2116,6 +2165,132 @@ function BrandImageCell({ row, busy, onUpload, onRemove }: {
         onChange={handleFileChange}
         disabled={busy}
       />
+    </div>
+  )
+}
+
+
+// ─── Phase 5 Chunk D — Brand-choice modal ───────────────────────────────
+//
+// Shown when a compose response carries non-empty `needs_brand_choice`.
+// One row per practice needing resolution; SE radio-picks one brand
+// per row; Confirm commits via /brand-list/resolve-choices in a
+// single request. Cancel leaves the practices brand-less (SE can
+// resolve later — Phase 2 inline-resolve chip on the SpRec view).
+
+function BrandChoiceModal({
+  clientId, items, onDone, onCancel,
+}: {
+  clientId: string
+  items: BrandChoiceItem[]
+  onDone: () => void
+  onCancel: () => void
+}) {
+  const [picks, setPicks] = useState<Record<string, string>>(() => {
+    // First option pre-selected per the Phase 1 plan — SE can change.
+    const seed: Record<string, string> = {}
+    for (const item of items) {
+      if (item.options[0]) seed[item.practice_id] = item.options[0].brand_cosh_id
+    }
+    return seed
+  })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function handleConfirm() {
+    setBusy(true)
+    setError(null)
+    try {
+      const choices = Object.entries(picks).map(([practice_id, brand_cosh_id]) => ({
+        practice_id, brand_cosh_id,
+      }))
+      await api.post(
+        `/client/${clientId}/brand-list/resolve-choices`,
+        { choices },
+      )
+      onDone()
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Could not save brand picks.'
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 bg-slate-900/50 z-50 flex items-end md:items-center justify-center p-4"
+      onClick={busy ? undefined : onCancel}>
+      <div
+        className="bg-white rounded-xl max-w-2xl w-full max-h-[85vh] overflow-y-auto"
+        onClick={e => e.stopPropagation()}>
+        <div className="sticky top-0 bg-white px-5 py-3 border-b border-slate-200">
+          <h3 className="text-base font-semibold text-slate-900">
+            Pick brands for {items.length} practice{items.length === 1 ? '' : 's'}
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            More than one Own Brand matches each of these. Pick one per row — it will be attached and locked on the practice.
+          </p>
+        </div>
+        <div className="p-5 space-y-4">
+          {items.map(item => (
+            <div key={item.practice_id} className="border border-slate-200 rounded-lg p-3">
+              <div className="text-sm font-medium text-slate-900">
+                {item.common_name || 'Practice'}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                {item.ai_concentration ? `${item.ai_concentration}%` : null}
+                {item.formulation_type ? ` · ${item.formulation_type}` : ''}
+                {item.problem_name ? ` · ${item.problem_name}` : ''}
+                {item.timeline ? ` · ${item.timeline}` : ''}
+              </div>
+              <div className="mt-2 space-y-1">
+                {item.options.map(opt => (
+                  <label
+                    key={opt.brand_cosh_id}
+                    className="flex items-center gap-2 text-sm py-1 px-2 rounded hover:bg-slate-50 cursor-pointer">
+                    <input
+                      type="radio"
+                      name={`brand-${item.practice_id}`}
+                      value={opt.brand_cosh_id}
+                      checked={picks[item.practice_id] === opt.brand_cosh_id}
+                      onChange={() => setPicks(p => ({ ...p, [item.practice_id]: opt.brand_cosh_id }))}
+                      className="shrink-0"
+                    />
+                    <span className="font-medium text-slate-800">{opt.brand_name}</span>
+                    <span className="text-slate-500 text-xs">· {opt.manufacturer_name || '—'}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))}
+          {error && (
+            <div className="bg-rose-50 border border-rose-200 rounded-md px-3 py-2 text-sm text-rose-800">
+              {error}
+            </div>
+          )}
+        </div>
+        <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3 flex items-center justify-end gap-3">
+          <button
+            onClick={onCancel}
+            disabled={busy}
+            className="text-sm text-slate-600 hover:text-slate-900 underline disabled:text-slate-400">
+            Cancel (leave brand-less)
+          </button>
+          <button
+            onClick={handleConfirm}
+            disabled={busy}
+            className="text-sm bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white font-medium px-4 py-1.5 rounded-md">
+            {busy ? 'Saving…' : `Confirm · ${Object.keys(picks).length} brand${Object.keys(picks).length === 1 ? '' : 's'}`}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
