@@ -2316,6 +2316,7 @@ function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
   const [lockSaving, setLockSaving] = useState(false)
   const [filterL2, setFilterL2] = useState<string>('')
   const [filterCommonName, setFilterCommonName] = useState<string>('')
+  const [addModalOpen, setAddModalOpen] = useState(false)
 
   async function reload() {
     setLoading(true)
@@ -2417,12 +2418,20 @@ function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
           </span>
         </div>
         <button
-          disabled
-          title="Add flow lands in Chunk G"
-          className="text-sm bg-slate-100 text-slate-400 font-medium px-4 py-1.5 rounded-md cursor-not-allowed">
-          + Add brand (Chunk G)
+          onClick={() => setAddModalOpen(true)}
+          className="text-sm bg-blue-600 hover:bg-blue-700 text-white font-medium px-4 py-1.5 rounded-md">
+          + Add brand
         </button>
       </div>
+
+      {addModalOpen && (
+        <AddRecommendedBrandModal
+          clientId={clientId}
+          existingIds={new Set(rows.map(r => r.brand_cosh_id))}
+          onClose={() => setAddModalOpen(false)}
+          onAdded={() => { reload() }}
+        />
+      )}
 
       {loading && (
         <p className="text-center py-12 text-slate-400 text-sm">Loading…</p>
@@ -2436,7 +2445,7 @@ function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
         <div className="bg-slate-50 border border-slate-200 rounded-xl px-5 py-10 text-center">
           <p className="text-sm text-slate-600 font-medium">No Recommended brands yet</p>
           <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-            Use <span className="font-medium">+ Add brand</span> to curate the brands you&apos;d like to recommend to farmers alongside your Own Brands. (Add flow lands in Chunk G.)
+            Use <span className="font-medium">+ Add brand</span> to curate the brands you&apos;d like to recommend to farmers alongside your Own Brands.
           </p>
         </div>
       )}
@@ -2527,6 +2536,306 @@ function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
           </div>
         </>
       )}
+    </div>
+  )
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════
+// AddRecommendedBrandModal (Phase 5 Phase 2 Chunk G, 2026-12-09)
+//
+// Three-step molecule-first cascade for adding a Recommended Brand.
+// User call 2026-12-09: picking L0-L1-L2 → Common Name → brand text
+// filter mirrors the Edit Practice modal + front-loads disambiguation
+// + collapses the result set per step (dozens of brands per molecule,
+// not thousands across the whole catalog).
+//
+//   Step 1: L1 → L2 picker (L0 pre-filled Input, non-editable)
+//   Step 2: Common Name dropdown (scoped to L2)
+//   Step 3: Brand list with inline Add buttons + optional text filter
+//
+// Inline-add: SE adds multiple brands in the same modal session
+// without closing. onAdded fires after each successful add so the
+// parent can refresh the table in-place.
+// ═══════════════════════════════════════════════════════════════════════
+
+interface L2TreeRow {
+  l1: string
+  l2: string
+  l1_display: string
+  l2_display: string
+}
+
+interface CommonNameOption {
+  cosh_id: string
+  name: string
+}
+
+interface BrandOptionRow {
+  brand_cosh_id: string
+  brand_name: string
+  manufacturer_cosh_id: string
+  manufacturer_name: string | null
+  ai_concentration: string | null
+  formulation_name: string | null
+  already_recommended: boolean
+  is_own_brand: boolean
+}
+
+function AddRecommendedBrandModal({
+  clientId, existingIds, onClose, onAdded,
+}: {
+  clientId: string
+  existingIds: Set<string>  // to flip rows to Added immediately after post
+  onClose: () => void
+  onAdded: () => void
+}) {
+  const [tree, setTree] = useState<L2TreeRow[]>([])
+  const [selectedL2, setSelectedL2] = useState<string>('')
+  const [commonNames, setCommonNames] = useState<CommonNameOption[]>([])
+  const [commonNamesLoading, setCommonNamesLoading] = useState(false)
+  const [selectedCN, setSelectedCN] = useState<string>('')
+  const [brands, setBrands] = useState<BrandOptionRow[]>([])
+  const [brandsLoading, setBrandsLoading] = useState(false)
+  const [brandFilter, setBrandFilter] = useState<string>('')
+  const [addingBrand, setAddingBrand] = useState<string | null>(null)
+  const [justAdded, setJustAdded] = useState<Set<string>>(existingIds)
+  const [error, setError] = useState<string | null>(null)
+
+  // Step 1 — L2 tree loads once on mount.
+  useEffect(() => {
+    api.get<L2TreeRow[]>(`/client/${clientId}/brand-list/l2-tree`)
+      .then(r => setTree(r.data))
+      .catch(() => setTree([]))
+  }, [clientId])
+
+  // Step 2 — Common Names load when L2 changes.
+  useEffect(() => {
+    setSelectedCN('')
+    setBrands([])
+    if (!selectedL2) { setCommonNames([]); return }
+    setCommonNamesLoading(true)
+    api.get<CommonNameOption[]>(
+      `/client/${clientId}/brand-list/common-names`,
+      { params: { l2: selectedL2 } },
+    )
+      .then(r => setCommonNames(r.data))
+      .catch(() => setCommonNames([]))
+      .finally(() => setCommonNamesLoading(false))
+  }, [clientId, selectedL2])
+
+  // Step 3 — Brands load when Common Name changes.
+  useEffect(() => {
+    setBrandFilter('')
+    if (!selectedCN) { setBrands([]); return }
+    setBrandsLoading(true)
+    api.get<BrandOptionRow[]>(
+      `/client/${clientId}/brand-list/brands-for-common-name`,
+      { params: { common_name_cosh_id: selectedCN } },
+    )
+      .then(r => setBrands(r.data))
+      .catch(() => setBrands([]))
+      .finally(() => setBrandsLoading(false))
+  }, [clientId, selectedCN])
+
+  const filteredBrands = useMemo(() => {
+    const q = brandFilter.trim().toLowerCase()
+    if (!q) return brands
+    return brands.filter(b =>
+      b.brand_name.toLowerCase().includes(q) ||
+      (b.manufacturer_name || '').toLowerCase().includes(q)
+    )
+  }, [brands, brandFilter])
+
+  async function handleAdd(brand: BrandOptionRow) {
+    setAddingBrand(brand.brand_cosh_id)
+    setError(null)
+    try {
+      await api.post(
+        `/client/${clientId}/brand-list/recommended-brands`,
+        { brand_cosh_id: brand.brand_cosh_id },
+      )
+      setJustAdded(prev => new Set(prev).add(brand.brand_cosh_id))
+      onAdded()
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Could not add brand.'
+      )
+    } finally {
+      setAddingBrand(null)
+    }
+  }
+
+  // L1 groups for the step-1 picker.
+  const l1Groups = useMemo(() => {
+    const groups = new Map<string, L2TreeRow[]>()
+    for (const r of tree) {
+      if (!groups.has(r.l1_display)) groups.set(r.l1_display, [])
+      groups.get(r.l1_display)!.push(r)
+    }
+    return Array.from(groups.entries())
+  }, [tree])
+
+  return (
+    <div
+      className="fixed inset-0 bg-slate-900/50 z-50 flex items-start md:items-center justify-center p-4 overflow-y-auto"
+      onClick={onClose}>
+      <div
+        className="bg-white rounded-xl max-w-3xl w-full max-h-[90vh] flex flex-col my-4"
+        onClick={e => e.stopPropagation()}>
+        <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">Add a Recommended Brand</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Pick L2 → Common Name → Brand. Molecule-first keeps the brand list short and the pick unambiguous.
+            </p>
+          </div>
+          <button onClick={onClose} className="text-slate-500 hover:text-slate-800">✕</button>
+        </div>
+
+        <div className="p-5 space-y-4 overflow-y-auto">
+          {/* Step 1 — L1 → L2 */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1.5">Step 1 · Category (L2)</label>
+            <select
+              value={selectedL2}
+              onChange={e => setSelectedL2(e.target.value)}
+              className="w-full border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
+              <option value="">— Select category —</option>
+              {l1Groups.map(([l1Display, l2s]) => (
+                <optgroup key={l1Display} label={l1Display}>
+                  {l2s.map(r => (
+                    <option key={r.l2} value={r.l2}>{r.l2_display}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </div>
+
+          {/* Step 2 — Common Name */}
+          {selectedL2 && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                Step 2 · Common Name
+                {commonNamesLoading && <span className="ml-2 text-slate-400 font-normal">loading…</span>}
+              </label>
+              <select
+                value={selectedCN}
+                onChange={e => setSelectedCN(e.target.value)}
+                disabled={commonNamesLoading || commonNames.length === 0}
+                className="w-full border border-slate-300 rounded-md px-3 py-2 text-sm bg-white">
+                <option value="">
+                  {commonNames.length === 0 && !commonNamesLoading
+                    ? 'No eligible common names for this L2'
+                    : '— Select common name —'}
+                </option>
+                {commonNames.map(cn => (
+                  <option key={cn.cosh_id} value={cn.cosh_id}>{cn.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Step 3 — Brand list */}
+          {selectedCN && (
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-semibold text-slate-600">
+                  Step 3 · Pick a brand
+                  {brandsLoading && <span className="ml-2 text-slate-400 font-normal">loading…</span>}
+                  {!brandsLoading && brands.length > 0 && (
+                    <span className="ml-2 text-slate-400 font-normal">
+                      {filteredBrands.length} of {brands.length}
+                    </span>
+                  )}
+                </label>
+                {brands.length > 5 && (
+                  <input
+                    type="text"
+                    value={brandFilter}
+                    onChange={e => setBrandFilter(e.target.value)}
+                    placeholder="Filter by brand or manufacturer"
+                    className="text-xs border border-slate-300 rounded-md px-2 py-1 w-56"
+                  />
+                )}
+              </div>
+              {brandsLoading ? (
+                <p className="text-sm text-slate-400 py-6 text-center">Loading brands…</p>
+              ) : filteredBrands.length === 0 ? (
+                <p className="text-sm text-slate-400 py-6 text-center">
+                  {brands.length === 0
+                    ? 'No eligible brands for this common name.'
+                    : 'No matches for your filter.'}
+                </p>
+              ) : (
+                <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-80 overflow-y-auto">
+                  {filteredBrands.map(b => {
+                    const added = justAdded.has(b.brand_cosh_id) || b.already_recommended
+                    const dim = b.is_own_brand && !added
+                    return (
+                      <div
+                        key={b.brand_cosh_id}
+                        className={`flex items-center justify-between gap-3 px-3 py-2 ${
+                          dim ? 'bg-slate-50/60' : ''
+                        }`}>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline gap-2">
+                            <span className={`text-sm font-medium ${dim ? 'text-slate-500' : 'text-slate-900'}`}>
+                              {b.brand_name}
+                            </span>
+                            <span className="text-xs text-slate-500">· {b.manufacturer_name || '—'}</span>
+                          </div>
+                          <div className="text-xs text-slate-500 mt-0.5">
+                            {b.ai_concentration ? `${b.ai_concentration}%` : '—'}
+                            {b.formulation_name ? ` · ${b.formulation_name}` : ''}
+                            {b.is_own_brand && (
+                              <span className="ml-2 text-[10px] bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded font-semibold"
+                                title="This brand's manufacturer is already in your Own Brands set. You can still add it as Recommended if you want to double-list.">
+                                Also Own Brand
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {added ? (
+                          <span className="text-xs text-emerald-700 font-medium bg-emerald-50 px-2 py-1 rounded">
+                            ✓ Added
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => handleAdd(b)}
+                            disabled={addingBrand === b.brand_cosh_id}
+                            className="text-xs bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white font-medium px-3 py-1 rounded-md">
+                            {addingBrand === b.brand_cosh_id ? 'Adding…' : '+ Add'}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {error && (
+            <div className="bg-rose-50 border border-rose-200 rounded-md px-3 py-2 text-sm text-rose-800">
+              {error}
+            </div>
+          )}
+        </div>
+
+        <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-end">
+          <button
+            onClick={onClose}
+            className="text-sm bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium px-4 py-1.5 rounded-md">
+            Done
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
