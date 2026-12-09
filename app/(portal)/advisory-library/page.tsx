@@ -71,7 +71,7 @@ interface LabelClaimRow {
   cosh_match_notes: string | null
 }
 
-type SourceTab = 'advisory' | 'label-claim'
+type SourceTab = 'advisory' | 'label-claim' | 'brand-list'
 
 interface LibraryPractice {
   id: string
@@ -261,7 +261,9 @@ export default function AdvisoryLibraryPage() {
         <p className="text-slate-500 text-sm mt-0.5">
           {source === 'advisory'
             ? 'SA-curated practices per problem. Pick a crop, tick the practices you want, then Add to recommendation.'
-            : 'CIBRC-approved molecules per pest + crop. Pick a crop + pest, tick molecules, then Add as OR / AND / Independent.'}
+            : source === 'label-claim'
+              ? 'CIBRC-approved molecules per pest + crop. Pick a crop + pest, tick molecules, then Add as OR / AND / Independent.'
+              : 'Brands sourced from Cosh for the Manufacturers linked to this Client. Picks here auto-attach to matching Input practices on compose.'}
         </p>
       </div>
 
@@ -285,10 +287,23 @@ export default function AdvisoryLibraryPage() {
           }`}>
           Label Claim
         </button>
+        <button
+          onClick={() => setSource('brand-list')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            source === 'brand-list'
+              ? 'border-blue-600 text-blue-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}>
+          Brand List
+        </button>
       </div>
 
       {source === 'label-claim' && clientId && (
         <LabelClaimBrowser clientId={clientId} />
+      )}
+
+      {source === 'brand-list' && clientId && (
+        <BrandListBrowser clientId={clientId} />
       )}
 
       {source === 'advisory' && (
@@ -1726,5 +1741,240 @@ function LabelClaimRowCard({
         )}
       </div>
     </label>
+  )
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════
+// Brand List browser (Phase 5 Chunk B, 2026-12-09)
+//
+// Sibling to Advisory Library + Label Claim. Read-only in Phase 1 —
+// Chunk C adds brand-image upload; Chunk D wires compose-time
+// auto-attach; Chunk E wires retro-attach.
+//
+// Two sub-tabs:
+//   - "My Brands"           → wired here (backed by
+//                              /client/{cid}/brand-list/own-brands)
+//   - "Recommended Brands"  → placeholder for Phase 2 (CA search/add)
+//
+// Table shows one row per (trade_name × common_name × L2) — combo
+// brands + multi-L2 common_names fan out intentionally so each row
+// sits in exactly one bucket for the Phase D auto-attach match key.
+// ═══════════════════════════════════════════════════════════════════════
+
+type BrandSubTab = 'my-brands' | 'recommended-brands'
+
+interface OwnBrandRow {
+  brand_cosh_id: string
+  brand_name: string
+  manufacturer_cosh_id: string
+  manufacturer_name: string | null
+  common_name_cosh_id: string
+  common_name: string
+  ai_concentration: string | null
+  formulation_cosh_id: string | null
+  formulation: string | null
+  l0: string
+  l1: string | null
+  l2: string
+  image_url: string | null
+}
+
+// Humanise the canonical UPPER_SNAKE_CASE L1/L2 labels for display.
+function humaniseEnum(s: string | null): string {
+  if (!s) return ''
+  return s
+    .toLowerCase()
+    .split('_')
+    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ')
+}
+
+function BrandListBrowser({ clientId }: { clientId: string }) {
+  const [subTab, setSubTab] = useState<BrandSubTab>('my-brands')
+  const [rows, setRows] = useState<OwnBrandRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [filterL2, setFilterL2] = useState<string>('')
+  const [filterCommonName, setFilterCommonName] = useState<string>('')
+
+  useEffect(() => {
+    if (subTab !== 'my-brands') return
+    setLoading(true)
+    setError(null)
+    api.get<OwnBrandRow[]>(`/client/${clientId}/brand-list/own-brands`)
+      .then(r => setRows(r.data))
+      .catch(err => {
+        const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+        setError(
+          typeof detail === 'string'
+            ? detail
+            : (detail && typeof detail === 'object' && 'message' in detail)
+              ? String((detail as { message: unknown }).message)
+              : 'Could not load Own Brands.'
+        )
+        setRows([])
+      })
+      .finally(() => setLoading(false))
+  }, [clientId, subTab])
+
+  // Unique L2 values present in the result set — drives the filter chips.
+  const l2Options = useMemo(() => {
+    const seen = new Map<string, number>()
+    for (const r of rows) seen.set(r.l2, (seen.get(r.l2) || 0) + 1)
+    return Array.from(seen.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+  }, [rows])
+
+  const filteredRows = useMemo(() => {
+    const cnQ = filterCommonName.trim().toLowerCase()
+    return rows.filter(r => {
+      if (filterL2 && r.l2 !== filterL2) return false
+      if (cnQ && !r.common_name.toLowerCase().includes(cnQ)) return false
+      return true
+    })
+  }, [rows, filterL2, filterCommonName])
+
+  return (
+    <div className="space-y-4">
+      {/* Sub-tabs */}
+      <div className="flex gap-1 border-b border-slate-200">
+        <button
+          onClick={() => setSubTab('my-brands')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            subTab === 'my-brands'
+              ? 'border-blue-600 text-blue-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}>
+          My Brands
+        </button>
+        <button
+          onClick={() => setSubTab('recommended-brands')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            subTab === 'recommended-brands'
+              ? 'border-blue-600 text-blue-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}>
+          Recommended Brands
+        </button>
+      </div>
+
+      {subTab === 'recommended-brands' && (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl px-5 py-10 text-center">
+          <p className="text-sm text-slate-600 font-medium">Coming soon</p>
+          <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+            Phase 2 will let you search Cosh for brands you want to recommend to farmers (brands you don&apos;t manufacture). Picks will auto-attach to matching Input practices, same as Own Brands, with a per-client Lock toggle.
+          </p>
+        </div>
+      )}
+
+      {subTab === 'my-brands' && (
+        <>
+          {loading && (
+            <p className="text-center py-12 text-slate-400 text-sm">Loading brands…</p>
+          )}
+          {!loading && error && (
+            <div className="bg-rose-50 border border-rose-200 rounded-lg px-4 py-3 text-sm text-rose-800">
+              {error}
+            </div>
+          )}
+          {!loading && !error && rows.length === 0 && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl px-5 py-10 text-center">
+              <p className="text-sm text-slate-600 font-medium">No eligible Own Brands yet</p>
+              <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                Ask the SA to mark this Client as a Manufacturer and link the Cosh manufacturer entries on the Client-detail page. Once linked, brands with complete Cosh associations (common name, AI %, formulation, Input L2) will appear here.
+              </p>
+            </div>
+          )}
+          {!loading && !error && rows.length > 0 && (
+            <>
+              {/* Filter chip row */}
+              <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center gap-3 flex-wrap">
+                <div className="text-xs text-slate-500">
+                  {filteredRows.length} of {rows.length} brand rows
+                </div>
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    onClick={() => setFilterL2('')}
+                    className={`text-xs px-2 py-1 rounded-full border transition-colors ${
+                      filterL2 === ''
+                        ? 'bg-slate-800 border-slate-800 text-white'
+                        : 'bg-white border-slate-300 text-slate-600 hover:border-slate-500'
+                    }`}>
+                    All L2
+                  </button>
+                  {l2Options.map(([l2, count]) => (
+                    <button
+                      key={l2}
+                      onClick={() => setFilterL2(l2)}
+                      className={`text-xs px-2 py-1 rounded-full border transition-colors ${
+                        filterL2 === l2
+                          ? 'bg-slate-800 border-slate-800 text-white'
+                          : 'bg-white border-slate-300 text-slate-600 hover:border-slate-500'
+                      }`}>
+                      {humaniseEnum(l2)} · {count}
+                    </button>
+                  ))}
+                </div>
+                <label className="ml-auto flex items-center gap-2">
+                  <span className="text-xs text-slate-600">Common name</span>
+                  <input
+                    type="text"
+                    value={filterCommonName}
+                    onChange={e => setFilterCommonName(e.target.value)}
+                    placeholder="e.g. Imidacloprid"
+                    className="text-xs border border-slate-300 rounded-md px-2 py-1 w-44"
+                  />
+                </label>
+              </div>
+
+              {/* Table */}
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 text-xs font-medium text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="text-left px-3 py-2">Brand Name</th>
+                      <th className="text-left px-3 py-2">Manufacturer</th>
+                      <th className="text-left px-3 py-2">L0 · L1 · L2</th>
+                      <th className="text-left px-3 py-2">Common Name</th>
+                      <th className="text-left px-3 py-2">AI · Formulation</th>
+                      <th className="text-left px-3 py-2 w-24">Image</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRows.map((r, i) => (
+                      <tr key={`${r.brand_cosh_id}|${r.common_name_cosh_id}|${r.l2}`}
+                          className={i % 2 ? 'bg-slate-50/40' : 'bg-white'}>
+                        <td className="px-3 py-2 font-medium text-slate-900">{r.brand_name}</td>
+                        <td className="px-3 py-2 text-slate-700">{r.manufacturer_name || '—'}</td>
+                        <td className="px-3 py-2 text-xs text-slate-600">
+                          {humaniseEnum(r.l0)} · {humaniseEnum(r.l1)} · {humaniseEnum(r.l2)}
+                        </td>
+                        <td className="px-3 py-2 text-slate-800">{r.common_name}</td>
+                        <td className="px-3 py-2 text-xs text-slate-600">
+                          {r.ai_concentration ? `${r.ai_concentration}%` : '—'}
+                          {r.formulation ? ` · ${r.formulation}` : ''}
+                        </td>
+                        <td className="px-3 py-2">
+                          {r.image_url ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={r.image_url}
+                              alt=""
+                              className="w-12 h-12 object-cover rounded-md border border-slate-200"
+                            />
+                          ) : (
+                            <span className="text-xs text-slate-400 italic">Upload in Chunk C</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
   )
 }
