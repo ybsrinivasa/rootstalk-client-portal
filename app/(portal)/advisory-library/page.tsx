@@ -138,6 +138,7 @@ export default function AdvisoryLibraryPage() {
           ai_concentration: string
           formulation_type: string
           application_method: string
+          description: string
         }
       }>
     }>(`/client/${clientId}/advisory-library/composed-state-by-crop`, {
@@ -158,6 +159,7 @@ export default function AdvisoryLibraryPage() {
             e.dedup_key.ai_concentration,
             e.dedup_key.formulation_type,
             e.dedup_key.application_method,
+            e.dedup_key.description,
           ),
         ].join('||')
         if (!m.has(k)) m.set(k, { source: e.source, sp_status: e.sp_status })
@@ -535,7 +537,7 @@ function OrGroupBlock({ items, problemName, timing }: { items: LibraryPractice[]
   // group's own checkbox being empty.
   const allAdded = items.every(p => !!lookupComposed(
     problemName, timing,
-    dedupKey(p.common_name_of_input, p.ai_concentration, p.formulation_type, p.application_method),
+    dedupKey(p.common_name_of_input, p.ai_concentration, p.formulation_type, p.application_method, p.general_information || p.instructions),
   ))
   const ringClass = (allIn || allAdded) ? 'ring-2 ring-emerald-500' : ''
   const ids = items.map(p => p.id)
@@ -578,7 +580,7 @@ function AndGroupBlock({ items, problemName, timing }: { items: LibraryPractice[
   const someIn = items.some(p => selected.has(p.id))
   const allAdded = items.every(p => !!lookupComposed(
     problemName, timing,
-    dedupKey(p.common_name_of_input, p.ai_concentration, p.formulation_type, p.application_method),
+    dedupKey(p.common_name_of_input, p.ai_concentration, p.formulation_type, p.application_method, p.general_information || p.instructions),
   ))
   const ringClass = (allIn || allAdded) ? 'ring-2 ring-violet-500' : ''
   const ids = items.map(p => p.id)
@@ -984,6 +986,7 @@ function PracticeRow({ p, showCheckbox = true, problemName, timing }: {
     p.ai_concentration,
     p.formulation_type,
     p.application_method,
+    p.general_information || p.instructions,
   )
   const composedEntry = lookupComposed(problemName, timing, dk)
   const addedBadge = !!composedEntry
@@ -1130,6 +1133,7 @@ interface ComposedStateEntry {
     ai_concentration: string
     formulation_type: string
     application_method: string
+    description: string
   }
   relation_id: string | null
   relation_type: string | null
@@ -1169,12 +1173,19 @@ function dedupKey(
   ai_concentration: string | null,
   formulation_type: string | null,
   application_method: string | null,
+  // `description` carries the INSTRUCTIONS text (library's
+  // general_information for GI practices or `instructions` for others).
+  // Without this field, N General-Information practices on the same
+  // (problem, timing) all collapse to the same key — composing one of
+  // them would mark all N as "Added" (bug seen 2026-12-09, Mealy Bug).
+  description: string | null = null,
 ): string {
   return [
     (common_name || '').trim().toLowerCase(),
     (ai_concentration || '').trim().toLowerCase(),
     (formulation_type || '').trim().toLowerCase(),
     (application_method || '').trim().toLowerCase(),
+    (description || '').trim().toLowerCase(),
   ].join('||')
 }
 
@@ -1234,6 +1245,7 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
         e.dedup_key.ai_concentration,
         e.dedup_key.formulation_type,
         e.dedup_key.application_method,
+        e.dedup_key.description,
       )
       m.set(k, e)
     }
