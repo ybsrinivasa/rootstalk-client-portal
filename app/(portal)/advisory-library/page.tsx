@@ -1797,26 +1797,94 @@ function BrandListBrowser({ clientId }: { clientId: string }) {
   const [error, setError] = useState<string | null>(null)
   const [filterL2, setFilterL2] = useState<string>('')
   const [filterCommonName, setFilterCommonName] = useState<string>('')
+  const [busyBrand, setBusyBrand] = useState<string | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+
+  async function reload() {
+    setLoading(true)
+    setError(null)
+    try {
+      const r = await api.get<OwnBrandRow[]>(
+        `/client/${clientId}/brand-list/own-brands`,
+      )
+      setRows(r.data)
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Could not load Own Brands.'
+      )
+      setRows([])
+    } finally {
+      setLoading(false)
+    }
+  }
 
   useEffect(() => {
     if (subTab !== 'my-brands') return
-    setLoading(true)
-    setError(null)
-    api.get<OwnBrandRow[]>(`/client/${clientId}/brand-list/own-brands`)
-      .then(r => setRows(r.data))
-      .catch(err => {
-        const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-        setError(
-          typeof detail === 'string'
-            ? detail
-            : (detail && typeof detail === 'object' && 'message' in detail)
-              ? String((detail as { message: unknown }).message)
-              : 'Could not load Own Brands.'
-        )
-        setRows([])
-      })
-      .finally(() => setLoading(false))
+    reload()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientId, subTab])
+
+  async function handleUpload(brandCoshId: string, file: File) {
+    setUploadError(null)
+    setBusyBrand(brandCoshId)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const r = await api.put<{ brand_cosh_id: string; image_url: string }>(
+        `/client/${clientId}/brand-list/own-brands/${brandCoshId}/image`,
+        fd,
+      )
+      // Patch the matching row(s) in-place so we don't lose filter state.
+      setRows(prev => prev.map(row =>
+        row.brand_cosh_id === brandCoshId
+          ? { ...row, image_url: r.data.image_url }
+          : row
+      ))
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setUploadError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Upload failed. Try again.'
+      )
+    } finally {
+      setBusyBrand(null)
+    }
+  }
+
+  async function handleRemove(brandCoshId: string) {
+    if (!confirm('Remove this brand image? The S3 object stays available to historic subscribers.')) return
+    setUploadError(null)
+    setBusyBrand(brandCoshId)
+    try {
+      await api.delete(
+        `/client/${clientId}/brand-list/own-brands/${brandCoshId}/image`,
+      )
+      setRows(prev => prev.map(row =>
+        row.brand_cosh_id === brandCoshId
+          ? { ...row, image_url: null }
+          : row
+      ))
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setUploadError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Remove failed. Try again.'
+      )
+    } finally {
+      setBusyBrand(null)
+    }
+  }
 
   // Unique L2 values present in the result set — drives the filter chips.
   const l2Options = useMemo(() => {
@@ -1875,6 +1943,16 @@ function BrandListBrowser({ clientId }: { clientId: string }) {
           {!loading && error && (
             <div className="bg-rose-50 border border-rose-200 rounded-lg px-4 py-3 text-sm text-rose-800">
               {error}
+            </div>
+          )}
+          {uploadError && (
+            <div className="bg-rose-50 border border-rose-200 rounded-lg px-4 py-2 text-sm text-rose-800 flex items-center justify-between">
+              <span>{uploadError}</span>
+              <button
+                onClick={() => setUploadError(null)}
+                className="text-xs underline text-rose-700 hover:text-rose-900">
+                Dismiss
+              </button>
             </div>
           )}
           {!loading && !error && rows.length === 0 && (
@@ -1955,16 +2033,12 @@ function BrandListBrowser({ clientId }: { clientId: string }) {
                           {r.formulation ? ` · ${r.formulation}` : ''}
                         </td>
                         <td className="px-3 py-2">
-                          {r.image_url ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={r.image_url}
-                              alt=""
-                              className="w-12 h-12 object-cover rounded-md border border-slate-200"
-                            />
-                          ) : (
-                            <span className="text-xs text-slate-400 italic">Upload in Chunk C</span>
-                          )}
+                          <BrandImageCell
+                            row={r}
+                            busy={busyBrand === r.brand_cosh_id}
+                            onUpload={file => handleUpload(r.brand_cosh_id, file)}
+                            onRemove={() => handleRemove(r.brand_cosh_id)}
+                          />
                         </td>
                       </tr>
                     ))}
@@ -1975,6 +2049,73 @@ function BrandListBrowser({ clientId }: { clientId: string }) {
           )}
         </>
       )}
+    </div>
+  )
+}
+
+
+// Image cell for the My Brands table — thumbnail + Upload / Replace /
+// Remove controls. 5 MB cap matches backend (reused from the Nov-26
+// Practice-level brand-image endpoint).
+function BrandImageCell({ row, busy, onUpload, onRemove }: {
+  row: OwnBrandRow
+  busy: boolean
+  onUpload: (file: File) => void
+  onRemove: () => void
+}) {
+  const inputId = `brand-image-${row.brand_cosh_id}`
+
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Image must be 5 MB or smaller.')
+      e.target.value = ''
+      return
+    }
+    onUpload(file)
+    e.target.value = ''  // let the same file be re-chosen if upload fails
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      {row.image_url ? (
+        <>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={row.image_url}
+            alt=""
+            className="w-12 h-12 object-cover rounded-md border border-slate-200"
+          />
+          <div className="flex flex-col gap-0.5">
+            <label
+              htmlFor={inputId}
+              className={`text-xs ${busy ? 'text-slate-400' : 'text-blue-600 hover:text-blue-800 cursor-pointer'} underline`}>
+              {busy ? 'Working…' : 'Replace'}
+            </label>
+            <button
+              onClick={onRemove}
+              disabled={busy}
+              className="text-xs text-rose-600 hover:text-rose-800 underline disabled:text-slate-400 text-left">
+              Remove
+            </button>
+          </div>
+        </>
+      ) : (
+        <label
+          htmlFor={inputId}
+          className={`text-xs px-2 py-1 border border-dashed rounded-md ${busy ? 'text-slate-400 border-slate-200' : 'text-blue-600 border-blue-200 hover:bg-blue-50 cursor-pointer'}`}>
+          {busy ? 'Uploading…' : 'Upload image'}
+        </label>
+      )}
+      <input
+        id={inputId}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/gif"
+        className="hidden"
+        onChange={handleFileChange}
+        disabled={busy}
+      />
     </div>
   )
 }
