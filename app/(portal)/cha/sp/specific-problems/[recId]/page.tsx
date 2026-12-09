@@ -59,6 +59,7 @@ interface Practice {
   display_order: number
   is_special_input: boolean
   is_brand_locked?: boolean
+  brand_image_url?: string | null
   frequency_days?: number | null
   relation_id?: string | null
   elements?: PracticeElement[]
@@ -122,6 +123,14 @@ export default function SpDetailPage() {
   // practice has a BRAND_NAME element pointing at a brand whose
   // manufacturer is in the Client's linked Cosh manufacturers.
   const [ownBrandChips, setOwnBrandChips] = useState<Record<string, 'OWN_BRAND'>>({})
+  // Phase 5 Chunk C follow-up (2026-12-09) — Client-scoped Brand
+  // Image library fallback URL per OWN_BRAND practice. Keyed by
+  // practice_id. Priority stack enforced at render: Practice.
+  // brand_image_url (per-practice override) → libraryImage (library
+  // default) → nothing. Powers the SP editor's BrandImagePanel so
+  // the SE sees the effective image, not blank, when the library
+  // has one and the practice has no override.
+  const [libraryImages, setLibraryImages] = useState<Record<string, string>>({})
 
   // IPM sequence rank for a composed Practice. Lower = more
   // conservative/preventive, higher = more chemistry. Drives the
@@ -226,11 +235,19 @@ export default function SpDetailPage() {
       `/client/${clientId}/sp-recommendations/${recId}/label-claim-chips`,
     ).then(r => setLabelClaimChips(r.data.chips || {}))
       .catch(() => setLabelClaimChips({}))
-    // Fetch Own Brand chips in parallel (non-blocking).
-    api.get<{ chips: Record<string, 'OWN_BRAND'> }>(
+    // Fetch Own Brand chips + library image URLs in parallel.
+    api.get<{
+      chips: Record<string, 'OWN_BRAND'>
+      images: Record<string, string>
+    }>(
       `/client/${clientId}/sp-recommendations/${recId}/own-brand-chips`,
-    ).then(r => setOwnBrandChips(r.data.chips || {}))
-      .catch(() => setOwnBrandChips({}))
+    ).then(r => {
+      setOwnBrandChips(r.data.chips || {})
+      setLibraryImages(r.data.images || {})
+    }).catch(() => {
+      setOwnBrandChips({})
+      setLibraryImages({})
+    })
   }
 
   // Per-timeline practices with elements + server-resolved labels.
@@ -838,6 +855,27 @@ export default function SpDetailPage() {
                             </div>
                             {isPExpanded && (
                               <div className="ml-2 pl-3 border-l-2 border-slate-100 py-2 space-y-1 mb-2">
+                                {/* Phase 5 Chunk C+ (2026-12-09) — Brand Image
+                                    panel. Only shown for brand-locked INPUT
+                                    practices (same gate as the Nov-26 CCA
+                                    panel). Library fallback URL from
+                                    libraryImages[p.id]. */}
+                                {p.is_brand_locked && clientId && (
+                                  <BrandImagePanel
+                                    clientId={clientId}
+                                    timelineId={tl.id}
+                                    practice={p}
+                                    libraryImageUrl={libraryImages[p.id] || null}
+                                    onChanged={updated => {
+                                      setPracticeMap(m => ({
+                                        ...m,
+                                        [tl.id]: (m[tl.id] || []).map(x =>
+                                          x.id === updated.id ? { ...x, brand_image_url: updated.brand_image_url } : x
+                                        ),
+                                      }))
+                                    }}
+                                  />
+                                )}
                                 {hasElements ? p.elements!.map(el => (
                                   <div key={el.element_type} className="flex items-baseline gap-2 text-xs">
                                     <span className="text-slate-500 min-w-[140px] shrink-0">{el.label}:</span>
@@ -1237,6 +1275,139 @@ export default function SpDetailPage() {
         practiceId={brandsPracticeId}
         onClose={() => setBrandsPracticeId(null)}
       />
+    </div>
+  )
+}
+
+
+// Phase 5 Chunk C+ (2026-12-09) — Brand Image panel for the SP
+// editor, mirroring the Nov-26 CCA package-editor BrandImagePanel
+// with one addition: when the practice has no per-practice override
+// but the Client's Brand Image Library has an entry for the attached
+// brand, that library image is previewed with a muted "Library
+// default" caption so the SE sees what the farmer will see.
+//
+// Priority stack (render-side):
+//   1. practice.brand_image_url       — per-practice override
+//   2. libraryImageUrl                 — library default
+//   3. nothing                         — empty upload prompt
+//
+// Upload / Replace / Remove always acts on the per-practice override.
+// Removing the override while a library default exists reveals the
+// library image (no gap).
+function BrandImagePanel({
+  clientId, timelineId, practice, libraryImageUrl, onChanged,
+}: {
+  clientId: string
+  timelineId: string
+  practice: Practice
+  libraryImageUrl: string | null
+  onChanged: (updated: Practice) => void
+}) {
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState('')
+
+  async function onPick(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Image too large. Max 5 MB.')
+      e.target.value = ''
+      return
+    }
+    setUploading(true); setError('')
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const { data } = await api.put<Practice>(
+        `/client/${clientId}/timelines/${timelineId}/practices/${practice.id}/brand-image`,
+        form,
+        { headers: { 'Content-Type': 'multipart/form-data' } },
+      )
+      onChanged(data)
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      const msg = typeof detail === 'string' ? detail : (detail as { message?: string })?.message
+      setError(msg || 'Upload failed.')
+    } finally {
+      setUploading(false)
+      e.target.value = ''
+    }
+  }
+
+  async function onRemove() {
+    if (!confirm('Remove the per-practice brand image override? The library default (if any) will be used instead.')) return
+    setUploading(true); setError('')
+    try {
+      const { data } = await api.delete<Practice>(
+        `/client/${clientId}/timelines/${timelineId}/practices/${practice.id}/brand-image`,
+      )
+      onChanged(data)
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      const msg = typeof detail === 'string' ? detail : (detail as { message?: string })?.message
+      setError(msg || 'Could not remove image.')
+    } finally { setUploading(false) }
+  }
+
+  const effectiveUrl = practice.brand_image_url || libraryImageUrl
+  const isOverride = !!practice.brand_image_url
+  const isLibraryOnly = !practice.brand_image_url && !!libraryImageUrl
+
+  return (
+    <div className="mb-3 pb-3 border-b border-dashed border-slate-200">
+      <p className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">
+        Brand image
+      </p>
+      {effectiveUrl ? (
+        <div className="flex items-start gap-3">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={effectiveUrl}
+            alt="Brand"
+            className={`w-24 h-24 object-contain rounded-lg bg-slate-50 border ${isOverride ? 'border-slate-200' : 'border-dashed border-slate-300'}`}
+          />
+          <div className="flex-1 flex flex-col gap-2">
+            <p className="text-xs text-slate-500">
+              {isLibraryOnly
+                ? 'Library default — same image shows on every practice that attaches this brand. Upload here to override for THIS practice only.'
+                : 'Shown below the practice card on the farmer’s advisory.'}
+            </p>
+            <div className="flex gap-2">
+              <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  type="file" onChange={onPick}
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  disabled={uploading}
+                  className="hidden"
+                />
+                <span className="px-3 py-1 border border-slate-300 rounded-lg text-slate-700 hover:border-slate-400">
+                  {uploading ? 'Uploading…' : isOverride ? 'Replace' : 'Upload override'}
+                </span>
+              </label>
+              {isOverride && (
+                <button
+                  type="button" onClick={onRemove} disabled={uploading}
+                  className="text-xs px-3 py-1 border border-rose-200 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                >Remove override</button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+          <input
+            type="file" onChange={onPick}
+            accept="image/jpeg,image/png,image/webp,image/gif"
+            disabled={uploading}
+            className="hidden"
+          />
+          <span className="px-3 py-1 border-2 border-dashed border-slate-300 rounded-lg text-slate-600 hover:border-slate-400">
+            {uploading ? 'Uploading…' : '+ Upload brand image (JPEG / PNG / WebP / GIF, ≤ 5 MB)'}
+          </span>
+        </label>
+      )}
+      {error && <p className="text-xs text-rose-600 mt-2">{error}</p>}
     </div>
   )
 }
