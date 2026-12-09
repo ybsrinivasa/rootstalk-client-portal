@@ -2317,6 +2317,7 @@ function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
   const [filterL2, setFilterL2] = useState<string>('')
   const [filterCommonName, setFilterCommonName] = useState<string>('')
   const [addModalOpen, setAddModalOpen] = useState(false)
+  const [retroToast, setRetroToast] = useState<string | null>(null)
 
   async function reload() {
     setLoading(true)
@@ -2429,8 +2430,26 @@ function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
           clientId={clientId}
           existingIds={new Set(rows.map(r => r.brand_cosh_id))}
           onClose={() => setAddModalOpen(false)}
-          onAdded={() => { reload() }}
+          onAdded={(retroCount) => {
+            reload()
+            if (retroCount && retroCount > 0) {
+              setRetroToast(
+                `${retroCount} DRAFT Input practice${retroCount === 1 ? '' : 's'} auto-attached to the new brand.`
+              )
+            }
+          }}
         />
+      )}
+
+      {retroToast && (
+        <div className="rounded-lg px-4 py-2 text-sm flex items-center justify-between bg-violet-50 border border-violet-200 text-violet-900">
+          <span>{retroToast}</span>
+          <button
+            onClick={() => setRetroToast(null)}
+            className="text-xs underline text-violet-700 hover:text-violet-900 ml-4">
+            Dismiss
+          </button>
+        </div>
       )}
 
       {loading && (
@@ -2588,7 +2607,7 @@ function AddRecommendedBrandModal({
   clientId: string
   existingIds: Set<string>  // to flip rows to Added immediately after post
   onClose: () => void
-  onAdded: () => void
+  onAdded: (retroCount?: number) => void  // retro-attach count for toast
 }) {
   const [tree, setTree] = useState<L2TreeRow[]>([])
   const [selectedL2, setSelectedL2] = useState<string>('')
@@ -2651,12 +2670,16 @@ function AddRecommendedBrandModal({
     setAddingBrand(brand.brand_cosh_id)
     setError(null)
     try {
-      await api.post(
+      const r = await api.post<{
+        added: boolean
+        brand_cosh_id: string
+        retro_attach: { practices_attached: number; by_sprec: unknown[] } | null
+      }>(
         `/client/${clientId}/brand-list/recommended-brands`,
         { brand_cosh_id: brand.brand_cosh_id },
       )
       setJustAdded(prev => new Set(prev).add(brand.brand_cosh_id))
-      onAdded()
+      onAdded(r.data.retro_attach?.practices_attached ?? 0)
     } catch (err: unknown) {
       const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
       setError(
