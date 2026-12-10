@@ -71,7 +71,7 @@ interface LabelClaimRow {
   cosh_match_notes: string | null
 }
 
-type SourceTab = 'advisory' | 'label-claim' | 'brand-list'
+type SourceTab = 'advisory' | 'label-claim' | 'brand-list' | 'package-library'
 
 interface LibraryPractice {
   id: string
@@ -270,7 +270,9 @@ export default function AdvisoryLibraryPage() {
             ? 'SA-curated practices per problem. Pick a crop, tick the practices you want, then Add to recommendation.'
             : source === 'label-claim'
               ? 'CIBRC-approved molecules per pest + crop. Pick a crop + pest, tick molecules, then Add as OR / AND / Independent.'
-              : 'Brands sourced from Cosh for the Manufacturers linked to this Client. Picks here auto-attach to matching Input practices on compose.'}
+              : source === 'brand-list'
+                ? 'Brands sourced from Cosh for the Manufacturers linked to this Client. Picks here auto-attach to matching Input practices on compose.'
+                : 'SA+CM-curated practices per crop + category. Tick practices, then pick a destination Package + Timeline to insert them.'}
         </p>
       </div>
 
@@ -303,6 +305,15 @@ export default function AdvisoryLibraryPage() {
           }`}>
           Brand List
         </button>
+        <button
+          onClick={() => setSource('package-library')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            source === 'package-library'
+              ? 'border-blue-600 text-blue-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}>
+          Package Library
+        </button>
       </div>
 
       {source === 'label-claim' && clientId && (
@@ -311,6 +322,10 @@ export default function AdvisoryLibraryPage() {
 
       {source === 'brand-list' && clientId && (
         <BrandListBrowser clientId={clientId} />
+      )}
+
+      {source === 'package-library' && clientId && (
+        <PackageLibraryBrowser clientId={clientId} />
       )}
 
       {source === 'advisory' && (
@@ -2876,6 +2891,394 @@ function AddRecommendedBrandModal({
             onClick={onClose}
             className="text-sm bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium px-4 py-1.5 rounded-md">
             Done
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── Package Library browser (2026-12-10) ───────────────────────────────────
+// Single tab for SE to browse SA+CM-curated practice library per crop +
+// category, batch-select, then pick a destination Package + Timeline on
+// insert. Mirrors the CHA Advisory Library UX but swapping pest→category
+// and SpRec→(Package, Timeline).
+
+interface PLPractice {
+  id: string
+  display_order: number
+  l0: string | null
+  l1: string | null
+  l2: string | null
+  common_name_of_input: string | null
+  ai_concentration: string | null
+  formulation_type: string | null
+  dosage_qty: string | null
+  dosage_unit: string | null
+  application_method: string | null
+  general_information: string | null
+  instructions: string | null
+}
+interface PLCategory {
+  id: string
+  name: string
+  display_order: number
+  practices: PLPractice[]
+  children: PLCategory[]
+}
+interface PLPayload {
+  crop: { cosh_id: string; name_en: string }
+  categories: PLCategory[]
+}
+interface PLCrop { cosh_id: string; name_en: string }
+
+function PackageLibraryBrowser({ clientId }: { clientId: string }) {
+  const [crops, setCrops] = useState<PLCrop[]>([])
+  const [cropId, setCropId] = useState('')
+  const [payload, setPayload] = useState<PLPayload | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [openCats, setOpenCats] = useState<Set<string>>(new Set())
+  const [showDest, setShowDest] = useState(false)
+  const [toast, setToast] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
+
+  useEffect(() => {
+    api.get<PLCrop[]>(`/client/${clientId}/package-library/crops`)
+      .then(r => setCrops(r.data))
+      .catch(() => setCrops([]))
+  }, [clientId])
+
+  useEffect(() => {
+    if (!cropId) { setPayload(null); return }
+    setLoading(true)
+    setSelected(new Set())
+    setOpenCats(new Set())
+    api.get<PLPayload>(`/client/${clientId}/package-library/${cropId}`)
+      .then(r => setPayload(r.data))
+      .finally(() => setLoading(false))
+  }, [clientId, cropId])
+
+  function toggleCat(id: string) {
+    setOpenCats(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })
+  }
+  function togglePractice(id: string) {
+    setSelected(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })
+  }
+
+  // Count all practices in the tree (for the empty-state message).
+  function countPractices(cats: PLCategory[]): number {
+    return cats.reduce(
+      (a, c) => a + c.practices.length + countPractices(c.children), 0,
+    )
+  }
+
+  async function handleInsertDone(result: { composed: number; duplicates: number }) {
+    setShowDest(false)
+    setSelected(new Set())
+    setToast({
+      kind: 'success',
+      message: result.duplicates > 0
+        ? `${result.composed} inserted · ${result.duplicates} already existed on the timeline`
+        : `${result.composed} practice${result.composed === 1 ? '' : 's'} inserted`,
+    })
+    setTimeout(() => setToast(null), 5000)
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Sticky selection bar */}
+      {selected.size > 0 && (
+        <div className="sticky top-0 z-40 -mt-6 pt-6 pb-3 bg-slate-50/90 backdrop-blur border-b border-slate-200">
+          <div className="max-w-6xl mx-auto flex items-center justify-between">
+            <span className="text-sm text-slate-700 font-medium">
+              {selected.size} practice{selected.size === 1 ? '' : 's'} selected
+            </span>
+            <div className="flex items-center gap-3">
+              <button onClick={() => setSelected(new Set())}
+                className="text-xs text-slate-600 hover:text-slate-900 underline">
+                Clear
+              </button>
+              <button onClick={() => setShowDest(true)}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-4 py-1.5 rounded-lg">
+                Add to timeline →
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Crop picker */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="flex items-end gap-3 flex-wrap">
+          <div>
+            <label className="text-xs font-medium text-slate-600 block mb-1">Crop</label>
+            <select value={cropId}
+              onChange={e => setCropId(e.target.value)}
+              className="border border-slate-300 rounded-lg px-3 py-2 text-sm min-w-[240px] focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="">— Pick a crop —</option>
+              {crops.map(c => (
+                <option key={c.cosh_id} value={c.cosh_id}>{c.name_en}</option>
+              ))}
+            </select>
+          </div>
+          {crops.length === 0 && (
+            <span className="text-xs text-slate-500 self-center">
+              No crops have Package Library content yet.
+            </span>
+          )}
+        </div>
+      </div>
+
+      {loading && <p className="text-sm text-slate-500">Loading library…</p>}
+
+      {!loading && cropId && payload && countPractices(payload.categories) === 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-6 text-center">
+          <p className="text-sm text-amber-900">
+            No Package Library practices for {payload.crop.name_en} yet.
+          </p>
+        </div>
+      )}
+
+      {!loading && payload && countPractices(payload.categories) > 0 && (
+        <div className="space-y-3">
+          {payload.categories.map(cat => (
+            <PLCategoryBlock
+              key={cat.id} cat={cat} depth={1}
+              openCats={openCats}
+              onToggleCat={toggleCat}
+              selected={selected}
+              onTogglePractice={togglePractice}
+            />
+          ))}
+        </div>
+      )}
+
+      {toast && (
+        <div className={`fixed bottom-6 right-6 px-4 py-2 rounded-lg shadow-lg text-sm z-50 ${
+          toast.kind === 'success' ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
+        }`}>
+          {toast.message}
+        </div>
+      )}
+
+      {showDest && (
+        <DestinationPickerModal
+          clientId={clientId}
+          cropId={cropId}
+          practiceIds={Array.from(selected)}
+          onClose={() => setShowDest(false)}
+          onDone={handleInsertDone}
+          onError={(msg) => setToast({ kind: 'error', message: msg })}
+        />
+      )}
+    </div>
+  )
+}
+
+function PLCategoryBlock({
+  cat, depth, openCats, onToggleCat, selected, onTogglePractice,
+}: {
+  cat: PLCategory
+  depth: number
+  openCats: Set<string>
+  onToggleCat: (id: string) => void
+  selected: Set<string>
+  onTogglePractice: (id: string) => void
+}) {
+  const isOpen = openCats.has(cat.id) || depth === 1  // top-level open by default
+  const hasChildren = cat.children.length > 0
+  const indent = (depth - 1) * 16
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+      style={{ marginLeft: `${indent}px` }}>
+      <button
+        onClick={() => onToggleCat(cat.id)}
+        className="w-full px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-left hover:bg-slate-100">
+        <div className="text-sm font-semibold text-slate-800">
+          <span className="text-slate-400 mr-2">{isOpen ? '▾' : '▸'}</span>
+          {cat.name}
+          <span className="ml-2 text-xs font-normal text-slate-500">
+            {cat.practices.length} direct · {hasChildren ? `${cat.children.length} sub` : 'no sub'}
+          </span>
+        </div>
+      </button>
+      {isOpen && (
+        <>
+          {cat.practices.length > 0 && (
+            <div className="divide-y divide-slate-100">
+              {cat.practices
+                .sort((a, b) => a.display_order - b.display_order)
+                .map(p => (
+                  <label key={p.id}
+                    className="flex items-start gap-3 px-4 py-2 hover:bg-slate-50 cursor-pointer">
+                    <input type="checkbox"
+                      checked={selected.has(p.id)}
+                      onChange={() => onTogglePractice(p.id)}
+                      className="mt-0.5" />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-medium text-slate-900">
+                        {p.common_name_of_input || p.general_information || '(blank)'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
+                        <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0}</span>
+                        <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
+                        {p.ai_concentration && (
+                          <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
+                        )}
+                        {p.dosage_qty && (
+                          <span>Dose: {p.dosage_qty}{p.dosage_unit ? ` ${p.dosage_unit}` : ''}</span>
+                        )}
+                        {p.application_method && (<span>Method: {p.application_method}</span>)}
+                      </div>
+                      {p.instructions && (
+                        <div className="text-[11px] text-slate-400 mt-0.5 italic">{p.instructions}</div>
+                      )}
+                    </div>
+                  </label>
+                ))}
+            </div>
+          )}
+          {hasChildren && (
+            <div className="p-2 space-y-2 bg-slate-50/50">
+              {cat.children.map(c => (
+                <PLCategoryBlock
+                  key={c.id} cat={c} depth={depth + 1}
+                  openCats={openCats} onToggleCat={onToggleCat}
+                  selected={selected} onTogglePractice={onTogglePractice}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+interface PLDestPackage { id: string; name: string; crop_cosh_id: string; status: string }
+interface PLDestTimeline { id: string; name: string; display_order: number }
+
+function DestinationPickerModal({
+  clientId, cropId, practiceIds, onClose, onDone, onError,
+}: {
+  clientId: string
+  cropId: string
+  practiceIds: string[]
+  onClose: () => void
+  onDone: (r: { composed: number; duplicates: number }) => void
+  onError: (msg: string) => void
+}) {
+  const [packages, setPackages] = useState<PLDestPackage[]>([])
+  const [packageId, setPackageId] = useState('')
+  const [timelines, setTimelines] = useState<PLDestTimeline[]>([])
+  const [timelineId, setTimelineId] = useState('')
+  const [loadingPkg, setLoadingPkg] = useState(true)
+  const [loadingTl, setLoadingTl] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+
+  // Fetch packages scoped to this client; narrow to the browsing crop.
+  useEffect(() => {
+    api.get<PLDestPackage[]>(`/client/${clientId}/packages`)
+      .then(r => setPackages(r.data.filter(p => p.crop_cosh_id === cropId)))
+      .finally(() => setLoadingPkg(false))
+  }, [clientId, cropId])
+
+  // Load timelines when a package is picked.
+  useEffect(() => {
+    if (!packageId) { setTimelines([]); setTimelineId(''); return }
+    setLoadingTl(true)
+    api.get<PLDestTimeline[]>(`/client/${clientId}/packages/${packageId}/timelines`)
+      .then(r => {
+        setTimelines(r.data)
+        if (r.data.length === 1) setTimelineId(r.data[0].id)
+      })
+      .finally(() => setLoadingTl(false))
+  }, [clientId, packageId])
+
+  async function insert() {
+    if (!packageId || !timelineId) return
+    setSubmitting(true)
+    try {
+      const { data } = await api.post<{ composed: unknown[]; duplicates: unknown[] }>(
+        `/client/${clientId}/packages/${packageId}/timelines/${timelineId}/package-library/compose`,
+        { library_practice_ids: practiceIds },
+      )
+      onDone({ composed: data.composed.length, duplicates: data.duplicates.length })
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } } }
+      onError(err.response?.data?.detail || 'Insert failed')
+    } finally { setSubmitting(false) }
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
+      onClick={() => !submitting && onClose()}>
+      <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6"
+        onClick={e => e.stopPropagation()}>
+        <h2 className="text-lg font-semibold mb-1">Add to Timeline</h2>
+        <p className="text-xs text-slate-500 mb-4">
+          {practiceIds.length} practice{practiceIds.length === 1 ? '' : 's'} will be inserted into the chosen Timeline.
+        </p>
+        <div className="space-y-3">
+          <div>
+            <label className="text-xs font-medium text-slate-600 block mb-1">Package</label>
+            {loadingPkg ? (
+              <p className="text-xs text-slate-500">Loading packages…</p>
+            ) : packages.length === 0 ? (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                No packages exist for this crop in this client. Create a package first.
+              </p>
+            ) : (
+              <select value={packageId}
+                onChange={e => setPackageId(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <option value="">— Pick a package —</option>
+                {packages.map(p => (
+                  <option key={p.id} value={p.id}>{p.name} ({p.status})</option>
+                ))}
+              </select>
+            )}
+          </div>
+          {packageId && (
+            <div>
+              <label className="text-xs font-medium text-slate-600 block mb-1">Timeline</label>
+              {loadingTl ? (
+                <p className="text-xs text-slate-500">Loading timelines…</p>
+              ) : timelines.length === 0 ? (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                  No timelines in this package. Create one first.
+                </p>
+              ) : (
+                <select value={timelineId}
+                  onChange={e => setTimelineId(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <option value="">— Pick a timeline —</option>
+                  {timelines
+                    .sort((a, b) => a.display_order - b.display_order)
+                    .map(t => (
+                      <option key={t.id} value={t.id}>{t.name}</option>
+                    ))}
+                </select>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="flex justify-end gap-2 mt-5">
+          <button onClick={onClose} disabled={submitting}
+            className="text-sm text-slate-600 px-4 py-2 rounded-lg hover:bg-slate-100 disabled:opacity-50">
+            Cancel
+          </button>
+          <button onClick={insert} disabled={submitting || !packageId || !timelineId}
+            className="bg-emerald-600 text-white text-sm font-medium px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-50">
+            {submitting ? 'Inserting…' : 'Insert'}
           </button>
         </div>
       </div>
