@@ -566,19 +566,36 @@ export function AddFromAdvisoryLibraryModal({
       .finally(() => setLoading(false))
   }, [clientId, cropId, cropName])
 
-  // Problem-name matcher: case-insensitive, slash-split both sides so
-  // "Root Grub/White Grub" library row matches "Root Grub" SpRec (and
-  // vice versa). Covers the obvious alias variants without reaching
-  // for the backend's full pest_aliases normalisation.
+  // Problem-name matcher. Two shape mismatches to bridge:
+  //
+  // (a) The SpRec's `problemName` arrives with the crop prefix
+  //     ("Tomato - Fusarium Wilt"), because `/cha-sp/specific-problems`
+  //     returns the Cosh biological_name as-is. The library's
+  //     `problem_name` column stores the bare xlsx value
+  //     ("Fusarium Wilt"). Strip `"{cropName} - "` from the target
+  //     before matching — same strip the backend's
+  //     composed-state-by-crop endpoint does.
+  //
+  // (b) Slash variants: "Root Grub/White Grub" library row should
+  //     match "Root Grub" SpRec (and vice versa). Case-insensitive +
+  //     split both sides on `/`; overlap on any segment counts as
+  //     match. Covers obvious alias cases without the full backend
+  //     pest_aliases reverse map.
   const matchingProblem = useMemo(() => {
     if (!payload) return null
     const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ')
+    const prefix = `${cropName.trim().toLowerCase()} - `
+    const stripPrefix = (s: string) => {
+      const n = normalize(s)
+      return n.startsWith(prefix) ? n.slice(prefix.length).trim() : n
+    }
+    const targetBare = stripPrefix(problemName)
     const target = new Set(
-      normalize(problemName).split('/').map(x => x.trim()).filter(Boolean)
+      targetBare.split('/').map(x => x.trim()).filter(Boolean)
     )
     for (const prob of payload.problems) {
       const nameSegments = new Set(
-        normalize(prob.name).split('/').map(x => x.trim()).filter(Boolean)
+        stripPrefix(prob.name).split('/').map(x => x.trim()).filter(Boolean)
       )
       // Overlap on any segment counts as a match.
       for (const seg of target) {
@@ -586,7 +603,7 @@ export function AddFromAdvisoryLibraryModal({
       }
     }
     return null
-  }, [payload, problemName])
+  }, [payload, problemName, cropName])
 
   function togglePractice(id: string) {
     setSelected(p => {
@@ -633,6 +650,14 @@ export function AddFromAdvisoryLibraryModal({
   }
 
   const practices = matchingProblem?.practices || []
+  // Display name — strip the "{crop} - " prefix if the SpRec name
+  // carries it, so the modal subtitle reads cleanly ("Tomato ·
+  // Fusarium Wilt" instead of "Tomato · Tomato - Fusarium Wilt").
+  const problemBare = (() => {
+    const prefix = `${cropName.trim().toLowerCase()} - `
+    const n = problemName.trim()
+    return n.toLowerCase().startsWith(prefix) ? n.slice(prefix.length) : n
+  })()
 
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
@@ -644,7 +669,7 @@ export function AddFromAdvisoryLibraryModal({
             Add from CHA Library
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            {cropName} · {problemName} · {timelineName}
+            {cropName} · {problemBare} · {timelineName}
           </p>
         </div>
         <div className="flex-1 overflow-y-auto p-5">
@@ -652,7 +677,7 @@ export function AddFromAdvisoryLibraryModal({
           {!loading && !matchingProblem && (
             <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-6 text-center">
               <p className="text-sm text-amber-900">
-                No library content for {cropName} · {problemName}.
+                No library content for {cropName} · {problemBare}.
               </p>
               <p className="text-xs text-amber-800 mt-1">
                 Either the published CHA doc for this crop has no entry for this problem, or the names don't match. Check the SA upload.
@@ -662,7 +687,7 @@ export function AddFromAdvisoryLibraryModal({
           {!loading && matchingProblem && practices.length === 0 && (
             <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-6 text-center">
               <p className="text-sm text-amber-900">
-                Library has {problemName} but no practices under it.
+                Library has {problemBare} but no practices under it.
               </p>
             </div>
           )}
