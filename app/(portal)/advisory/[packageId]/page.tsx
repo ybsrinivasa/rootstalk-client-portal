@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useState, FormEvent, useRef } from 'react'
+import { useEffect, useState, FormEvent, useRef, createContext, useContext, type ReactNode, type CSSProperties } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import api from '@/lib/api'
 import { canPublishAdvisory, getClient, getUser } from '@/lib/auth'
@@ -13,6 +13,15 @@ import PackageSoilNormalRangesSection from '@/components/advisory-authoring/Pack
 import { practiceShortLabel } from '@/lib/practice-label'
 import { LocationPicker, pairKey, unpairKey, type LocationUniverse } from '@/components/locations/LocationPicker'
 import PracticeBrandsModal from '@/components/PracticeBrandsModal'
+import {
+  DndContext, closestCenter, PointerSensor, KeyboardSensor,
+  useSensor, useSensors, type DragEndEvent,
+} from '@dnd-kit/core'
+import {
+  SortableContext, verticalListSortingStrategy, arrayMove,
+  sortableKeyboardCoordinates, useSortable,
+} from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
 
 // v1.10 — Brands button gate. Only INPUT practices with an L1 in
 // this set have a filterable brand catalog.
@@ -984,12 +993,18 @@ export default function PackageDetailPage() {
 
     setAddingTL(true)
     try {
+      // 2026-12-11 — new timelines append at the end. The manual
+      // Order input was removed from the modal; reordering is done
+      // via drag-and-drop on the main list.
+      const nextOrder = timelines.length > 0
+        ? Math.max(...timelines.map(t => t.display_order)) + 1
+        : 1
       await api.post(`/client/${clientId}/packages/${packageId}/timelines`, {
         name: tlForm.name,
         from_type: tlForm.from_type,
         from_value: fromVal,
         to_value: toVal,
-        display_order: parseInt(tlForm.display_order),
+        display_order: nextOrder,
       })
       setShowAddTL(false)
       await loadTimelines()
@@ -1060,6 +1075,35 @@ export default function PackageDetailPage() {
     } catch (err: unknown) {
       setEditTLError(extractErrorMessage(err, 'Failed to save timeline.'))
     } finally { setEditingTL(false) }
+  }
+
+  // Drag-and-drop reorder (2026-12-11, replaces the old numeric
+  // Order field). Optimistic: apply the new ordering immediately,
+  // then POST; revert to the server's response on error.
+  const dndSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+  async function handleTimelineDragEnd(event: DragEndEvent) {
+    if (!clientId || !packageId) return
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+    const oldIndex = timelines.findIndex(t => t.id === active.id)
+    const newIndex = timelines.findIndex(t => t.id === over.id)
+    if (oldIndex === -1 || newIndex === -1) return
+    const reordered = arrayMove(timelines, oldIndex, newIndex)
+    const prev = timelines
+    setTimelines(reordered)  // optimistic
+    try {
+      const { data } = await api.put<Timeline[]>(
+        `/client/${clientId}/packages/${packageId}/timelines/reorder`,
+        { timeline_ids: reordered.map(t => t.id) },
+      )
+      setTimelines(data.sort((a, b) => a.display_order - b.display_order))
+    } catch {
+      setTimelines(prev)
+      alert('Reorder failed. Please try again.')
+    }
   }
 
   async function handleDeleteTimeline(tl: Timeline) {
@@ -1601,14 +1645,20 @@ export default function PackageDetailPage() {
             </button>
           </div>
         ) : (
+          <DndContext sensors={dndSensors} collisionDetection={closestCenter}
+            onDragEnd={handleTimelineDragEnd}>
+            <SortableContext items={timelines.map(t => t.id)}
+              strategy={verticalListSortingStrategy}>
           <div className="space-y-3">
             {timelines.map(tl => (
-              <div key={tl.id}
-                ref={el => { timelineRefs.current[tl.id] = el }}
+              <SortableTimelineCard key={tl.id} id={tl.id}
+                setRef={el => { timelineRefs.current[tl.id] = el }}>
+              <div
                 className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
                 {/* Timeline header */}
                 <div className="flex items-center gap-3 px-5 py-4 cursor-pointer hover:bg-slate-50"
                   onClick={() => toggleTimeline(tl.id)}>
+                  <TimelineDragHandle />
                   <div className="flex-1">
                     <p className="font-medium text-slate-800 text-sm">
                       {tl.name}
@@ -1797,8 +1847,11 @@ export default function PackageDetailPage() {
                   </div>
                 )}
               </div>
+              </SortableTimelineCard>
             ))}
           </div>
+            </SortableContext>
+          </DndContext>
         )}
       </div>
 
@@ -2429,15 +2482,9 @@ export default function PackageDetailPage() {
                       </div>
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-xs text-slate-500 mb-1">Order</label>
-                    <input type="number" min="0" value={tlForm.display_order}
-                      onChange={e => setTlForm(f => ({ ...f, display_order: e.target.value }))}
-                      className="w-24 border border-slate-200 rounded-xl px-2 py-2 text-sm" />
-                  </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1.5">
                       From (day) {tlForm.from_type === 'DBS' && <span className="text-xs text-slate-400 font-normal">(larger)</span>}
@@ -2454,14 +2501,11 @@ export default function PackageDetailPage() {
                       onChange={e => setTlForm(f => ({ ...f, to_value: e.target.value }))}
                       className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-green-500" />
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1.5">Order</label>
-                    <input type="number" min="0" value={tlForm.display_order}
-                      onChange={e => setTlForm(f => ({ ...f, display_order: e.target.value }))}
-                      className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-green-500" />
-                  </div>
                 </div>
               )}
+              <p className="text-[11px] text-slate-400 -mt-1">
+                New timelines are added at the end. Drag the ≡ handle on any timeline row to reorder.
+              </p>
               {tlError && <p className="text-sm text-red-600">{tlError}</p>}
               <div className="flex gap-3 pt-2">
                 <button type="button" onClick={() => { setShowAddTL(false); setTlError('') }}
@@ -3020,5 +3064,61 @@ function BrandImagePanel({
       )}
       {error && <p className="text-xs text-rose-600 mt-2">{error}</p>}
     </div>
+  )
+}
+
+// ── Drag-and-drop Timeline reorder (2026-12-11) ─────────────────────────────
+
+// Context to pass the dnd-kit listeners from SortableTimelineCard down
+// to the TimelineDragHandle button (which lives deep inside the card
+// header), without threading props through the dense Timeline JSX.
+type DragListeners = Record<string, (event: unknown) => void> | undefined
+const TimelineDragHandleContext = createContext<DragListeners>(undefined)
+
+function SortableTimelineCard({
+  id, setRef, children,
+}: {
+  id: string
+  setRef: (el: HTMLDivElement | null) => void
+  children: ReactNode
+}) {
+  const {
+    attributes, listeners, setNodeRef, transform, transition, isDragging,
+  } = useSortable({ id })
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : 1,
+  }
+  return (
+    <div
+      ref={el => { setNodeRef(el); setRef(el) }}
+      style={style}
+      // Spreading attributes on the outer div enables keyboard-sortable
+      // interactions (space/enter to pick up, arrows to move). Mouse
+      // drag is bound to the dedicated handle button via the context.
+      {...attributes}>
+      <TimelineDragHandleContext.Provider value={listeners as DragListeners}>
+        {children}
+      </TimelineDragHandleContext.Provider>
+    </div>
+  )
+}
+
+function TimelineDragHandle() {
+  const listeners = useContext(TimelineDragHandleContext)
+  return (
+    <button
+      type="button"
+      {...(listeners || {})}
+      onClick={e => e.stopPropagation()}  // header's onClick toggles expand
+      className="text-slate-300 hover:text-slate-500 cursor-grab active:cursor-grabbing px-1"
+      title="Drag to reorder"
+      aria-label="Drag to reorder this timeline">
+      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+          d="M4 8h16M4 16h16" />
+      </svg>
+    </button>
   )
 }
