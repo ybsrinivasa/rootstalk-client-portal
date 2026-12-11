@@ -56,6 +56,36 @@ interface PLPayload {
   categories: PLCategory[]
 }
 
+// CHA Advisory Library — same shape backend returns from
+// `/client/{cid}/advisory-library/{cropId}` after the 2026-12-11
+// payload flattening (crop → problems → practices; timing axis gone).
+interface AdvLibraryPractice {
+  id: string
+  source_row: number
+  or_group: number
+  and_group: number
+  l0: string | null
+  l1: string | null
+  l2: string | null
+  common_name_of_input: string | null
+  ai_concentration: string | null
+  formulation_type: string | null
+  dosage_qty: string | null
+  dosage_unit: string | null
+  application_method: string | null
+  general_information: string | null
+  instructions: string | null
+  cosh_match_notes: string | null
+}
+interface AdvLibraryProblem {
+  name: string
+  practices: AdvLibraryPractice[]
+}
+interface AdvLibraryPayload {
+  crop: { cosh_id: string; name_en: string }
+  problems: AdvLibraryProblem[]
+}
+
 interface LcRow {
   id: string
   common_name_of_input: string | null
@@ -482,6 +512,219 @@ function PLCuratorNoteChip({ note }: { note: string }) {
           className="ml-1 text-indigo-700 hover:text-indigo-900 underline">
           {expanded ? 'less' : 'more'}
         </button>
+      )}
+    </div>
+  )
+}
+
+
+// ─── CHA Advisory Library compact modal (2026-12-11 PM) ─────────────
+//
+// Fetches the SA Advisory Library for the SpRec's crop (an existing
+// endpoint from before the library→reference migration — payload is
+// {crop, problems: [{name, practices}]}). Filters problems to the
+// matching problem name (SpRec's specific_problem bare name, case-
+// insensitive + slash-split). Lists the filtered problem's practices
+// with checkboxes. Insert composes via a new in-Timeline endpoint on
+// the backend; brand-choice follows the same flow as the LC modal.
+//
+// Why a separate modal rather than reusing the Package Library one:
+// different payload shape (problems vs categories), different
+// dedup signature (problem-scoped + GI/ITK-tolerant), and the row
+// metadata we want to surface is different (instructions > ai text
+// for GI practices).
+
+export function AddFromAdvisoryLibraryModal({
+  clientId, cropId, cropName, problemName, timelineName, composeUrl,
+  onInserted, onClose,
+}: {
+  clientId: string
+  cropId: string
+  cropName: string
+  // SpRec's specific-problem bare name (crop prefix stripped). The
+  // modal filters the library's `problems[]` to this name (case-
+  // insensitive + slash-split). Required — this modal doesn't make
+  // sense without a problem scope.
+  problemName: string
+  timelineName: string
+  composeUrl: string
+  onInserted: (count: { composed: number; duplicates: number }) => void
+  onClose: () => void
+}) {
+  const [payload, setPayload] = useState<AdvLibraryPayload | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const [brandChoices, setBrandChoices] = useState<BrandChoiceItem[]>([])
+  const [pendingCounts, setPendingCounts] = useState<{ composed: number; duplicates: number } | null>(null)
+
+  useEffect(() => {
+    api.get<AdvLibraryPayload>(`/client/${clientId}/advisory-library/${cropId}`)
+      .then(r => setPayload(r.data))
+      .catch(() => setPayload({ crop: { cosh_id: cropId, name_en: cropName }, problems: [] }))
+      .finally(() => setLoading(false))
+  }, [clientId, cropId, cropName])
+
+  // Problem-name matcher: case-insensitive, slash-split both sides so
+  // "Root Grub/White Grub" library row matches "Root Grub" SpRec (and
+  // vice versa). Covers the obvious alias variants without reaching
+  // for the backend's full pest_aliases normalisation.
+  const matchingProblem = useMemo(() => {
+    if (!payload) return null
+    const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ')
+    const target = new Set(
+      normalize(problemName).split('/').map(x => x.trim()).filter(Boolean)
+    )
+    for (const prob of payload.problems) {
+      const nameSegments = new Set(
+        normalize(prob.name).split('/').map(x => x.trim()).filter(Boolean)
+      )
+      // Overlap on any segment counts as a match.
+      for (const seg of target) {
+        if (nameSegments.has(seg)) return prob
+      }
+    }
+    return null
+  }, [payload, problemName])
+
+  function togglePractice(id: string) {
+    setSelected(p => {
+      const n = new Set(p)
+      if (n.has(id)) n.delete(id); else n.add(id)
+      return n
+    })
+  }
+
+  async function insert() {
+    if (selected.size === 0) return
+    setSubmitting(true); setError('')
+    try {
+      const { data } = await api.post<{
+        composed: unknown[]
+        duplicates: unknown[]
+        needs_brand_choice?: BrandChoiceItem[]
+      }>(
+        composeUrl,
+        { library_practice_ids: Array.from(selected) },
+      )
+      const counts = {
+        composed: data.composed.length,
+        duplicates: data.duplicates.length,
+      }
+      const picks = data.needs_brand_choice || []
+      if (picks.length > 0) {
+        setPendingCounts(counts)
+        setBrandChoices(picks)
+      } else {
+        onInserted(counts)
+      }
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } } }
+      setError(err.response?.data?.detail || 'Insert failed')
+    } finally { setSubmitting(false) }
+  }
+
+  function finishBrandStep() {
+    const counts = pendingCounts
+    setBrandChoices([])
+    setPendingCounts(null)
+    if (counts) onInserted(counts)
+  }
+
+  const practices = matchingProblem?.practices || []
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
+      onClick={() => !submitting && onClose()}>
+      <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[85vh] flex flex-col"
+        onClick={e => e.stopPropagation()}>
+        <div className="px-5 py-3 border-b border-slate-200">
+          <h2 className="text-base font-semibold text-slate-900">
+            Add from CHA Library
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {cropName} · {problemName} · {timelineName}
+          </p>
+        </div>
+        <div className="flex-1 overflow-y-auto p-5">
+          {loading && <p className="text-sm text-slate-500">Loading…</p>}
+          {!loading && !matchingProblem && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-6 text-center">
+              <p className="text-sm text-amber-900">
+                No library content for {cropName} · {problemName}.
+              </p>
+              <p className="text-xs text-amber-800 mt-1">
+                Either the published CHA doc for this crop has no entry for this problem, or the names don't match. Check the SA upload.
+              </p>
+            </div>
+          )}
+          {!loading && matchingProblem && practices.length === 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-6 text-center">
+              <p className="text-sm text-amber-900">
+                Library has {problemName} but no practices under it.
+              </p>
+            </div>
+          )}
+          {!loading && practices.length > 0 && (
+            <div className="divide-y divide-slate-100">
+              {practices.map(p => (
+                <label key={p.id}
+                  className="flex items-start gap-2 px-2 py-2 hover:bg-slate-50 cursor-pointer">
+                  <input type="checkbox" checked={selected.has(p.id)}
+                    onChange={() => togglePractice(p.id)} className="mt-0.5" />
+                  <div className="flex-1 min-w-0 text-xs">
+                    <div className="font-medium text-slate-900">
+                      {p.common_name_of_input || p.general_information || '(blank)'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
+                      <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0}</span>
+                      {p.l1 && p.l2 && (
+                        <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
+                      )}
+                      {p.ai_concentration && (
+                        <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
+                      )}
+                      {p.dosage_qty && (
+                        <span>Dose: {p.dosage_qty}{p.dosage_unit ? ` ${p.dosage_unit}` : ''}</span>
+                      )}
+                      {p.application_method && (<span>Method: {p.application_method}</span>)}
+                    </div>
+                    {p.instructions && (
+                      <div className="text-[11px] text-slate-400 mt-0.5 italic">{p.instructions}</div>
+                    )}
+                  </div>
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between">
+          <div className="text-xs text-slate-600">
+            {selected.size > 0
+              ? <>{selected.size} selected</>
+              : <span className="text-slate-400">Pick one or more practices</span>}
+            {error && <span className="ml-3 text-red-600">{error}</span>}
+          </div>
+          <div className="flex gap-2">
+            <button onClick={onClose} disabled={submitting}
+              className="text-sm text-slate-600 px-4 py-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-50">
+              Cancel
+            </button>
+            <button onClick={insert} disabled={submitting || selected.size === 0}
+              className="bg-emerald-600 text-white text-sm font-medium px-4 py-1.5 rounded-lg hover:bg-emerald-700 disabled:opacity-50">
+              {submitting ? 'Inserting…' : `Insert ${selected.size}`}
+            </button>
+          </div>
+        </div>
+      </div>
+      {brandChoices.length > 0 && (
+        <BrandChoiceModal
+          clientId={clientId}
+          items={brandChoices}
+          onDone={finishBrandStep}
+          onCancel={finishBrandStep}
+        />
       )}
     </div>
   )

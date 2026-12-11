@@ -6,7 +6,9 @@ import api from '@/lib/api'
 import { extractErrorMessage } from '@/lib/errors'
 import { canPublishAdvisory, getClient, getUser } from '@/lib/auth'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
-import { AddFromLabelClaimModal } from '@/components/advisory-authoring/InTimelineLibraryModals'
+import {
+  AddFromLabelClaimModal, AddFromAdvisoryLibraryModal,
+} from '@/components/advisory-authoring/InTimelineLibraryModals'
 import { RelationsSection } from '@/components/advisory-authoring/RelationsSection'
 import { CQsSection } from '@/components/advisory-authoring/CQsSection'
 import { useReadOnlyGuard } from '@/components/advisory-authoring/ReadOnlyGuard'
@@ -204,11 +206,16 @@ export default function SpDetailPage() {
   // component the SA-portal + CA-CCA + CA-PG editors use. mode
   // flips by editingPractice.
   const [showAddPractice, setShowAddPractice] = useState<string | null>(null)
-  // 2026-12-11 — "+ Add Practice" 2-option menu (Manual + Label
-  // Claim). Package Library omitted on CHA by design: CHA is problem-
-  // scoped, Package Library is crop-scoped CCA content.
+  // 2026-12-11 — "+ Add Practice" 3-option menu (Manual + CHA
+  // Library + Label Claim). Package Library omitted by design:
+  // Package Library is crop-scoped CCA content, mismatched with
+  // CHA's problem-scoped authoring. The CHA Library (`/advisory-
+  // library/{crop}` payload) is the right library here — modal
+  // filters to the SpRec's problem name client-side.
   const [addMenuFor, setAddMenuFor] = useState<string | null>(null)
+  const [showChaLibFor, setShowChaLibFor] = useState<string | null>(null)
   const [showLcFor, setShowLcFor] = useState<string | null>(null)
+  const [hasChaLibForCrop, setHasChaLibForCrop] = useState<boolean | null>(null)
   const [hasLcForCrop, setHasLcForCrop] = useState<boolean | null>(null)
   // Relations mirror — feeds CQsSection. Same pattern as N1.
   const [relationsByTimeline, setRelationsByTimeline] = useState<Record<string, unknown[]>>({})
@@ -398,6 +405,11 @@ export default function SpDetailPage() {
   useEffect(() => {
     if (!clientId || !sp?.crop_cosh_id) return
     const crop = sp.crop_cosh_id
+    api.get<{ cosh_id: string; name_en: string }[]>(
+      `/client/${clientId}/advisory-library/crops`,
+    )
+      .then(r => setHasChaLibForCrop(r.data.some(c => c.cosh_id === crop)))
+      .catch(() => setHasChaLibForCrop(false))
     api.get<{ cosh_id: string }[]>(
       `/client/${clientId}/advisory-library/label-claim/crops`,
       { params: { chemistry_class: 'INSECTICIDE' } },
@@ -1026,12 +1038,13 @@ export default function SpDetailPage() {
                         )
                       })
                     )}
-                    {/* "+ Add Practice" menu (2026-12-11) — two
+                    {/* "+ Add Practice" menu (2026-12-11) — three
                         routes: Add Manually (Cosh-cascade form) + Add
-                        from Label Claim (compact modal). Package
-                        Library intentionally omitted on CHA: CHA is
-                        problem-scoped, Package Library is crop-scoped
-                        CCA content. */}
+                        from CHA Library (crop+problem filtered) + Add
+                        from Label Claim (compact molecule picker).
+                        Package Library intentionally omitted on CHA:
+                        Package Library is crop-scoped CCA content,
+                        mismatched with CHA's problem-scoped authoring. */}
                     <div className="relative inline-block mt-2">
                       <button onClick={() => setAddMenuFor(addMenuFor === tl.id ? null : tl.id)}
                         className="text-xs font-medium text-slate-600 hover:text-slate-900">
@@ -1047,6 +1060,18 @@ export default function SpDetailPage() {
                               className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 border-b border-slate-100">
                               <div className="font-medium text-slate-900">Add Manually</div>
                               <div className="text-[11px] text-slate-500 mt-0.5">Full Cosh-cascade form</div>
+                            </button>
+                            <button
+                              onClick={() => { setAddMenuFor(null); if (hasChaLibForCrop) setShowChaLibFor(tl.id) }}
+                              disabled={!hasChaLibForCrop}
+                              title={hasChaLibForCrop === false
+                                ? `No published CHA Library for ${cropName || 'this crop'} yet`
+                                : undefined}
+                              className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 border-b border-slate-100 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white">
+                              <div className="font-medium text-slate-900">Add from CHA Library</div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                SA-curated practices for this crop + problem
+                              </div>
                             </button>
                             <button
                               onClick={() => { setAddMenuFor(null); if (hasLcForCrop) setShowLcFor(tl.id) }}
@@ -1264,6 +1289,29 @@ export default function SpDetailPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* In-Timeline CHA Advisory Library picker (2026-12-11 PM).
+          Filters library to the SpRec's crop + problem. */}
+      {showChaLibFor && sp && sp.crop_cosh_id && clientId && problemName && (
+        <AddFromAdvisoryLibraryModal
+          clientId={clientId}
+          cropId={sp.crop_cosh_id}
+          cropName={cropName || 'this crop'}
+          problemName={problemName}
+          timelineName={timelines.find(t => t.id === showChaLibFor)?.name || ''}
+          composeUrl={`/client/${clientId}/sp-recommendations/${recId}/timelines/${showChaLibFor}/advisory-library/compose`}
+          onInserted={async (r) => {
+            await loadPractices(showChaLibFor)
+            setShowChaLibFor(null)
+            if (r.duplicates > 0) {
+              alert(`${r.composed} practice${r.composed === 1 ? '' : 's'} added · ${r.duplicates} skipped as duplicates.`)
+            } else if (r.composed > 0) {
+              alert(`${r.composed} practice${r.composed === 1 ? '' : 's'} added.`)
+            }
+          }}
+          onClose={() => setShowChaLibFor(null)}
+        />
       )}
 
       {/* In-Timeline Label Claim picker (2026-12-11). Package Library
