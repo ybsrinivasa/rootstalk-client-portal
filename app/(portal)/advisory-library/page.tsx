@@ -1188,6 +1188,69 @@ function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
   const [filterCommonName, setFilterCommonName] = useState<string>('')
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [retroToast, setRetroToast] = useState<string | null>(null)
+  // 2026-12-11 — image upload parity with My Brands. Backend endpoint
+  // (`/brand-list/own-brands/{brand}/image`) was widened same day to
+  // accept Recommended Brands too; same (client, brand) storage
+  // (client_brand_images) drives the farmer-facing live-link render
+  // via _cluster_payload_for_sub.
+  const [busyBrand, setBusyBrand] = useState<string | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+
+  async function handleUpload(brandCoshId: string, file: File) {
+    setUploadError(null)
+    setBusyBrand(brandCoshId)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const r = await api.put<{ brand_cosh_id: string; image_url: string }>(
+        `/client/${clientId}/brand-list/own-brands/${brandCoshId}/image`,
+        fd,
+      )
+      setRows(prev => prev.map(row =>
+        row.brand_cosh_id === brandCoshId
+          ? { ...row, image_url: r.data.image_url }
+          : row
+      ))
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setUploadError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Upload failed. Try again.'
+      )
+    } finally {
+      setBusyBrand(null)
+    }
+  }
+
+  async function handleRemoveImage(brandCoshId: string) {
+    if (!confirm('Remove this brand image? The S3 object stays available to historic subscribers.')) return
+    setUploadError(null)
+    setBusyBrand(brandCoshId)
+    try {
+      await api.delete(
+        `/client/${clientId}/brand-list/own-brands/${brandCoshId}/image`,
+      )
+      setRows(prev => prev.map(row =>
+        row.brand_cosh_id === brandCoshId
+          ? { ...row, image_url: null }
+          : row
+      ))
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      setUploadError(
+        typeof detail === 'string'
+          ? detail
+          : (detail && typeof detail === 'object' && 'message' in detail)
+            ? String((detail as { message: unknown }).message)
+            : 'Remove failed. Try again.'
+      )
+    } finally {
+      setBusyBrand(null)
+    }
+  }
 
   async function reload() {
     setLoading(true)
@@ -1379,10 +1442,22 @@ function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
             </label>
           </div>
 
+          {uploadError && (
+            <div className="bg-rose-50 border border-rose-200 rounded-lg px-4 py-2 text-sm text-rose-800 flex items-center justify-between">
+              <span>{uploadError}</span>
+              <button
+                onClick={() => setUploadError(null)}
+                className="text-xs underline text-rose-700 hover:text-rose-900 ml-4">
+                Dismiss
+              </button>
+            </div>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-xs font-medium text-slate-600 border-b border-slate-200">
                 <tr>
+                  <th className="text-left px-3 py-2">Image</th>
                   <th className="text-left px-3 py-2">Brand Name</th>
                   <th className="text-left px-3 py-2">Manufacturer</th>
                   <th className="text-left px-3 py-2">L0 · L1 · L2</th>
@@ -1395,6 +1470,14 @@ function RecommendedBrandsSubTab({ clientId }: { clientId: string }) {
               <tbody>
                 {filteredRows.map((r, i) => (
                   <tr key={r.brand_cosh_id} className={i % 2 ? 'bg-slate-50/40' : 'bg-white'}>
+                    <td className="px-3 py-2">
+                      <BrandImageCell
+                        row={r}
+                        busy={busyBrand === r.brand_cosh_id}
+                        onUpload={(file) => handleUpload(r.brand_cosh_id, file)}
+                        onRemove={() => handleRemoveImage(r.brand_cosh_id)}
+                      />
+                    </td>
                     <td className="px-3 py-2 font-medium text-slate-900">{r.brand_name}</td>
                     <td className="px-3 py-2 text-slate-700">{r.manufacturer_name || '—'}</td>
                     <td className="px-3 py-2 text-xs text-slate-600">
