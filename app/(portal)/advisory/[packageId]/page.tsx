@@ -2608,9 +2608,8 @@ export default function PackageDetailPage() {
           clientId={clientId}
           cropId={pkg.crop_cosh_id}
           cropName={cropName || 'this crop'}
-          packageId={packageId}
-          timelineId={showPkgLibFor}
           timelineName={timelines.find(t => t.id === showPkgLibFor)?.name || ''}
+          composeUrl={`/client/${clientId}/packages/${packageId}/timelines/${showPkgLibFor}/package-library/compose`}
           onInserted={async (r) => {
             await loadPractices(showPkgLibFor)
             setShowPkgLibFor(null)
@@ -2630,9 +2629,8 @@ export default function PackageDetailPage() {
           clientId={clientId}
           cropId={pkg.crop_cosh_id}
           cropName={cropName || 'this crop'}
-          packageId={packageId}
-          timelineId={showLcFor}
           timelineName={timelines.find(t => t.id === showLcFor)?.name || ''}
+          composeUrl={`/client/${clientId}/packages/${packageId}/timelines/${showLcFor}/label-claim/compose`}
           onInserted={async (r) => {
             await loadPractices(showLcFor)
             setShowLcFor(null)

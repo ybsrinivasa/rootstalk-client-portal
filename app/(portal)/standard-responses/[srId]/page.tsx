@@ -6,6 +6,9 @@ import api from '@/lib/api'
 import { extractErrorMessage } from '@/lib/errors'
 import { getClient } from '@/lib/auth'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
+import {
+  AddFromPackageLibraryModal, AddFromLabelClaimModal,
+} from '@/components/advisory-authoring/InTimelineLibraryModals'
 import { RelationsSection } from '@/components/advisory-authoring/RelationsSection'
 import { CQsSection } from '@/components/advisory-authoring/CQsSection'
 import { practiceShortLabel } from '@/lib/practice-label'
@@ -102,6 +105,15 @@ export default function StandardResponseDetailPage() {
   // Practice authoring goes through <PracticeFormModal>; mode flips
   // by editingPractice.
   const [showAddPractice, setShowAddPractice] = useState<string | null>(null)
+  // 2026-12-11 — "+ Add Practice" 3-option menu + compact in-Timeline
+  // library modals. For SR the libraries are crop-scoped, so when
+  // this SR is "Common to all crops" (crop_cosh_id=NULL) both library
+  // options are disabled with an explanatory tooltip.
+  const [addMenuFor, setAddMenuFor] = useState<string | null>(null)
+  const [showPkgLibFor, setShowPkgLibFor] = useState<string | null>(null)
+  const [showLcFor, setShowLcFor] = useState<string | null>(null)
+  const [hasPkgLibForCrop, setHasPkgLibForCrop] = useState<boolean | null>(null)
+  const [hasLcForCrop, setHasLcForCrop] = useState<boolean | null>(null)
   // Relations mirror — feeds CQsSection (Batch N2).
   const [relationsByTimeline, setRelationsByTimeline] = useState<Record<string, unknown[]>>({})
 
@@ -166,6 +178,25 @@ export default function StandardResponseDetailPage() {
       const match = r.data.find(c => c.crop_cosh_id === sr.crop_cosh_id)
       if (match?.crop_name_en) setCropName(match.crop_name_en)
     }).catch(() => { /* fallback handled in UI */ })
+  }, [clientId, sr?.crop_cosh_id])
+
+  // 2026-12-11 — content-presence probe for the "+ Add Practice" menu.
+  // Crop-agnostic SRs skip the probe entirely (both booleans stay
+  // false). Mirror of CCA Package page.
+  useEffect(() => {
+    if (!clientId || !sr?.crop_cosh_id) {
+      setHasPkgLibForCrop(false); setHasLcForCrop(false); return
+    }
+    const crop = sr.crop_cosh_id
+    api.get<{ cosh_id: string }[]>(`/client/${clientId}/package-library/crops`)
+      .then(r => setHasPkgLibForCrop(r.data.some(c => c.cosh_id === crop)))
+      .catch(() => setHasPkgLibForCrop(false))
+    api.get<{ cosh_id: string }[]>(
+      `/client/${clientId}/advisory-library/label-claim/crops`,
+      { params: { chemistry_class: 'INSECTICIDE' } },
+    )
+      .then(r => setHasLcForCrop(r.data.some(c => c.cosh_id === crop)))
+      .catch(() => setHasLcForCrop(false))
   }, [clientId, sr?.crop_cosh_id])
 
   async function addTimeline(e: FormEvent) {
@@ -460,12 +491,61 @@ export default function StandardResponseDetailPage() {
                       )
                     })
                   )}
-                  <button
-                    onClick={() => { setEditingPractice(null); setShowAddPractice(tl.id) }}
-                    className="text-xs font-medium mt-2"
-                    style={{ color: colour }}>
-                    + Add Practice
-                  </button>
+                  {/* "+ Add Practice" menu (2026-12-11) — three
+                      routes: Add Manually, Add from Package Library,
+                      Add from Label Claim. Library options
+                      show-but-disable with tooltip (either crop-
+                      agnostic SR, or no content yet for this crop).
+                      Mirror of CCA Package page. */}
+                  <div className="relative inline-block mt-2">
+                    <button onClick={() => setAddMenuFor(addMenuFor === tl.id ? null : tl.id)}
+                      className="text-xs font-medium"
+                      style={{ color: colour }}>
+                      + Add Practice {addMenuFor === tl.id ? '▴' : '▾'}
+                    </button>
+                    {addMenuFor === tl.id && (
+                      <>
+                        <div className="fixed inset-0 z-10"
+                          onClick={() => setAddMenuFor(null)} />
+                        <div className="absolute z-20 mt-1 w-72 bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden">
+                          <button
+                            onClick={() => { setAddMenuFor(null); setEditingPractice(null); setShowAddPractice(tl.id) }}
+                            className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 border-b border-slate-100">
+                            <div className="font-medium text-slate-900">Add Manually</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">Full Cosh-cascade form</div>
+                          </button>
+                          <button
+                            onClick={() => { setAddMenuFor(null); if (hasPkgLibForCrop) setShowPkgLibFor(tl.id) }}
+                            disabled={!hasPkgLibForCrop}
+                            title={!sr.crop_cosh_id
+                              ? 'This Standard Response is crop-agnostic ("Common to all crops"); Package Library is crop-scoped.'
+                              : hasPkgLibForCrop === false
+                                ? `No Package Library practices for ${cropName || 'this crop'} yet`
+                                : undefined}
+                            className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 border-b border-slate-100 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white">
+                            <div className="font-medium text-slate-900">Add from Package Library</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              SA+CM-curated practices for this crop
+                            </div>
+                          </button>
+                          <button
+                            onClick={() => { setAddMenuFor(null); if (hasLcForCrop) setShowLcFor(tl.id) }}
+                            disabled={!hasLcForCrop}
+                            title={!sr.crop_cosh_id
+                              ? 'This Standard Response is crop-agnostic ("Common to all crops"); Label Claim is crop-scoped.'
+                              : hasLcForCrop === false
+                                ? `No CIBRC Label Claim rows for ${cropName || 'this crop'}`
+                                : undefined}
+                            className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white">
+                            <div className="font-medium text-slate-900">Add from Label Claim</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              CIBRC-approved molecules
+                            </div>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
 
                   {/* Relations + CQs are crop-specific by nature
                       (rules reference crop attributes). Hide them on
@@ -582,6 +662,50 @@ export default function StandardResponseDetailPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* In-Timeline library pickers (2026-12-11) — compact modals
+          launched from the "+ Add Practice" menu. Only mount when the
+          SR has a crop_cosh_id (library pickers are crop-scoped;
+          crop-agnostic SRs keep the libraries disabled upstream).
+          Mirror of CCA Package page. */}
+      {showPkgLibFor && sr && sr.crop_cosh_id && clientId && (
+        <AddFromPackageLibraryModal
+          clientId={clientId}
+          cropId={sr.crop_cosh_id}
+          cropName={cropName || 'this crop'}
+          timelineName={timelines.find(t => t.id === showPkgLibFor)?.name || ''}
+          composeUrl={`/client/${clientId}/standard-responses/${srId}/timelines/${showPkgLibFor}/package-library/compose`}
+          onInserted={async (r) => {
+            await loadPractices(showPkgLibFor)
+            setShowPkgLibFor(null)
+            if (r.duplicates > 0) {
+              alert(`${r.composed} practice${r.composed === 1 ? '' : 's'} added · ${r.duplicates} skipped as duplicates.`)
+            } else if (r.composed > 0) {
+              alert(`${r.composed} practice${r.composed === 1 ? '' : 's'} added.`)
+            }
+          }}
+          onClose={() => setShowPkgLibFor(null)}
+        />
+      )}
+      {showLcFor && sr && sr.crop_cosh_id && clientId && (
+        <AddFromLabelClaimModal
+          clientId={clientId}
+          cropId={sr.crop_cosh_id}
+          cropName={cropName || 'this crop'}
+          timelineName={timelines.find(t => t.id === showLcFor)?.name || ''}
+          composeUrl={`/client/${clientId}/standard-responses/${srId}/timelines/${showLcFor}/label-claim/compose`}
+          onInserted={async (r) => {
+            await loadPractices(showLcFor)
+            setShowLcFor(null)
+            if (r.duplicates > 0) {
+              alert(`${r.composed} molecule${r.composed === 1 ? '' : 's'} added · ${r.duplicates} skipped as duplicates.`)
+            } else if (r.composed > 0) {
+              alert(`${r.composed} molecule${r.composed === 1 ? '' : 's'} added.`)
+            }
+          }}
+          onClose={() => setShowLcFor(null)}
+        />
       )}
 
       {/* Add / Edit Practice — shared modal (Phase 4 of CA-portal

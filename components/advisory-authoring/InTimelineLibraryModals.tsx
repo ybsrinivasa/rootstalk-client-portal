@@ -3,22 +3,23 @@
 /**
  * In-Timeline library picker modals (2026-12-11).
  *
- * Both modals launch from the "+ Add Practice" menu on a CCA Package
- * Timeline. They give the SE a compact, in-context picker scoped to
- * the Package's crop + destination Timeline — no page navigation, no
- * destination picker (destination is already known).
+ * Launched from the "+ Add Practice" menu on any Timeline card (CCA
+ * Package / CHA SpRec / CHA PGRec / QA Standard Response). Compact,
+ * in-context pickers scoped to the parent surface's crop and the
+ * clicked Timeline — no page navigation, no destination picker.
  *
  *   AddFromPackageLibraryModal — browses sa_package_crop_practice
- *     filtered by crop_cosh_id and ACTIVE status (via the CP picker
- *     endpoint which already filters to ACTIVE). Nested category
- *     accordion; batch-select; Insert.
+ *     filtered by crop_cosh_id. Nested category accordion;
+ *     batch-select; Insert.
  *
  *   AddFromLabelClaimModal — browses cibrc_label_claim_practice
  *     filtered by crop + chemistry class + optional pest. Flat list
  *     of molecule rows; batch-select; Insert.
  *
- * Both call the same composer endpoints the destination-picker flow
- * in /advisory-library uses — same backend, different launch point.
+ * Parent-surface agnostic: caller constructs `composeUrl` from the
+ * parent context (package / sp-rec / pg-rec / standard-response).
+ * Backend has one composer helper per library + one endpoint per
+ * parent surface (all share the shared helpers).
  */
 import { useEffect, useMemo, useState } from 'react'
 import api from '@/lib/api'
@@ -68,15 +69,17 @@ interface PestRef { cosh_id: string; name_en: string; full_name_en: string }
 // ─── Package Library compact modal ───────────────────────────────────
 
 export function AddFromPackageLibraryModal({
-  clientId, cropId, cropName, packageId, timelineId, timelineName,
+  clientId, cropId, cropName, timelineName, composeUrl,
   onInserted, onClose,
 }: {
   clientId: string
   cropId: string
   cropName: string
-  packageId: string
-  timelineId: string
   timelineName: string
+  // Full backend path for the Package Library composer on the parent
+  // surface — e.g. `/client/{cid}/sp-recommendations/{spId}/timelines/
+  // {tlId}/package-library/compose`.
+  composeUrl: string
   onInserted: (count: { composed: number; duplicates: number }) => void
   onClose: () => void
 }) {
@@ -117,7 +120,7 @@ export function AddFromPackageLibraryModal({
     setSubmitting(true); setError('')
     try {
       const { data } = await api.post<{ composed: unknown[]; duplicates: unknown[] }>(
-        `/client/${clientId}/packages/${packageId}/timelines/${timelineId}/package-library/compose`,
+        composeUrl,
         { library_practice_ids: Array.from(selected) },
       )
       onInserted({ composed: data.composed.length, duplicates: data.duplicates.length })
@@ -254,15 +257,17 @@ function CategoryBlock({
 // ─── Label Claim compact modal ───────────────────────────────────────
 
 export function AddFromLabelClaimModal({
-  clientId, cropId, cropName, packageId, timelineId, timelineName,
+  clientId, cropId, cropName, timelineName, composeUrl,
   onInserted, onClose,
 }: {
   clientId: string
   cropId: string
   cropName: string
-  packageId: string
-  timelineId: string
   timelineName: string
+  // Full backend path for the Label Claim composer on the parent
+  // surface — e.g. `/client/{cid}/pg-recommendations/{pgId}/timelines/
+  // {tlId}/label-claim/compose`.
+  composeUrl: string
   onInserted: (count: { composed: number; duplicates: number }) => void
   onClose: () => void
 }) {
@@ -308,7 +313,7 @@ export function AddFromLabelClaimModal({
     setSubmitting(true); setError('')
     try {
       const { data } = await api.post<{ composed: unknown[]; duplicates: unknown[] }>(
-        `/client/${clientId}/packages/${packageId}/timelines/${timelineId}/label-claim/compose`,
+        composeUrl,
         { library_ids: Array.from(selected) },
       )
       onInserted({ composed: data.composed.length, duplicates: data.duplicates.length })

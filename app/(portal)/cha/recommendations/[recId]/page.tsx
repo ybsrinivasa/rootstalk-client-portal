@@ -6,6 +6,9 @@ import api from '@/lib/api'
 import { extractErrorMessage } from '@/lib/errors'
 import { canPublishAdvisory, getClient, getUser } from '@/lib/auth'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
+// 2026-12-11 — "+ Add Practice" menu components (shared with CCA /
+// SpRec / SR). PGRec surfaces the menu with libraries permanently
+// disabled because PGRec is crop-agnostic by design; see tooltip.
 import { RelationsSection } from '@/components/advisory-authoring/RelationsSection'
 import { CQsSection } from '@/components/advisory-authoring/CQsSection'
 import {
@@ -120,6 +123,10 @@ export default function RecDetailPage() {
   // Practice authoring goes through <PracticeFormModal> — same
   // component the SA-portal PG editor uses. mode flips by editingPractice.
   const [showAddPractice, setShowAddPractice] = useState<string | null>(null)
+  // 2026-12-11 — "+ Add Practice" 3-option menu (consistency with
+  // CCA/SpRec/SR). PGRec itself is crop-agnostic so the library
+  // options stay permanently disabled; the tooltip explains why.
+  const [addMenuFor, setAddMenuFor] = useState<string | null>(null)
 
   // Relations mirror — populated by RelationsSection's
   // onRelationsChange so CQsSection can resolve relation labels +
@@ -746,10 +753,44 @@ export default function RecDetailPage() {
                       })
                     )}
                     {isDraft && (
-                      <button onClick={() => { setEditingPractice(null); setShowAddPractice(tl.id) }}
-                        className="w-full mt-2 text-sm py-2 rounded-xl border border-dashed border-slate-200 text-slate-500 hover:bg-slate-50">
-                        + Add Practice
-                      </button>
+                      <div className="relative inline-block mt-2">
+                        <button onClick={() => setAddMenuFor(addMenuFor === tl.id ? null : tl.id)}
+                          className="text-xs font-medium text-slate-600 hover:text-slate-900">
+                          + Add Practice {addMenuFor === tl.id ? '▴' : '▾'}
+                        </button>
+                        {addMenuFor === tl.id && (
+                          <>
+                            <div className="fixed inset-0 z-10"
+                              onClick={() => setAddMenuFor(null)} />
+                            <div className="absolute z-20 mt-1 w-72 bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden">
+                              <button
+                                onClick={() => { setAddMenuFor(null); setEditingPractice(null); setShowAddPractice(tl.id) }}
+                                className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 border-b border-slate-100">
+                                <div className="font-medium text-slate-900">Add Manually</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">Full Cosh-cascade form</div>
+                              </button>
+                              <button
+                                disabled
+                                title="Problem Group recommendations are crop-agnostic; Package Library + Label Claim are crop-scoped. Author per-crop variants under a Specific Problem recommendation if you need library picks."
+                                className="w-full text-left px-3 py-2 text-xs border-b border-slate-100 opacity-40 cursor-not-allowed">
+                                <div className="font-medium text-slate-900">Add from Package Library</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  Crop-scoped — not available on crop-agnostic PGs
+                                </div>
+                              </button>
+                              <button
+                                disabled
+                                title="Problem Group recommendations are crop-agnostic; Package Library + Label Claim are crop-scoped. Author per-crop variants under a Specific Problem recommendation if you need library picks."
+                                className="w-full text-left px-3 py-2 text-xs opacity-40 cursor-not-allowed">
+                                <div className="font-medium text-slate-900">Add from Label Claim</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  Crop-scoped — not available on crop-agnostic PGs
+                                </div>
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     )}
 
                     {/* Relations + CQs — shared with SA Global CCA
