@@ -1839,6 +1839,9 @@ interface PLPractice {
   application_method: string | null
   general_information: string | null
   instructions: string | null
+  // 2026-12-11 — SA/CM → CA SE guidance; library-only. Shown
+  // truncated below each row with a "more" affordance on hover.
+  curator_note: string | null
 }
 interface PLCategory {
   id: string
@@ -1987,6 +1990,9 @@ function PLCategoryBlock({
                     {p.instructions && (
                       <div className="text-[11px] text-slate-400 mt-0.5 italic">{p.instructions}</div>
                     )}
+                    {p.curator_note && (
+                      <CuratorNoteChip note={p.curator_note} />
+                    )}
                   </div>
                 ))}
             </div>
@@ -2002,6 +2008,31 @@ function PLCategoryBlock({
             </div>
           )}
         </>
+      )}
+    </div>
+  )
+}
+
+
+// 2026-12-11 — SA/CM → CA SE curator note display. Truncated first
+// pass (~90 chars + "more") to keep rows dense; click to expand the
+// full text inline. Library-only — doesn't travel to the composed
+// Practice, so this is the SE's only view window.
+function CuratorNoteChip({ note }: { note: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const TRUNCATE = 90
+  const short = note.length > TRUNCATE
+  const shown = !expanded && short ? note.slice(0, TRUNCATE).trim() + '…' : note
+  return (
+    <div className="mt-1 text-[11px] bg-indigo-50 border border-indigo-100 rounded px-2 py-1">
+      <span className="font-semibold text-indigo-900 mr-1">SE note:</span>
+      <span className="text-slate-700">{shown}</span>
+      {short && (
+        <button
+          onClick={() => setExpanded(v => !v)}
+          className="ml-1 text-indigo-700 hover:text-indigo-900 underline">
+          {expanded ? 'less' : 'more'}
+        </button>
       )}
     </div>
   )

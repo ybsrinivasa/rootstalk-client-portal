@@ -41,6 +41,8 @@ interface PLPractice {
   application_method: string | null
   general_information: string | null
   instructions: string | null
+  // 2026-12-11 — SA/CM → SE guidance; library-only, truncated below.
+  curator_note: string | null
 }
 interface PLCategory {
   id: string
@@ -234,6 +236,9 @@ function CategoryBlock({
                         <span>Dose: {p.dosage_qty}{p.dosage_unit ? ` ${p.dosage_unit}` : ''}</span>
                       )}
                     </div>
+                    {p.curator_note && (
+                      <PLCuratorNoteChip note={p.curator_note} />
+                    )}
                   </div>
                 </label>
               ))}
@@ -453,3 +458,32 @@ export function AddFromLabelClaimModal({
     </div>
   )
 }
+
+
+// 2026-12-11 — Compact mirror of CuratorNoteChip (from advisory-
+// library/page.tsx). Kept local so the in-Timeline modal stays
+// self-contained; a future refactor can extract to a shared helper
+// if other library pickers need the same affordance. Click-to-expand
+// without touching the parent <label>'s checkbox toggle.
+function PLCuratorNoteChip({ note }: { note: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const TRUNCATE = 80
+  const short = note.length > TRUNCATE
+  const shown = !expanded && short ? note.slice(0, TRUNCATE).trim() + '…' : note
+  return (
+    <div className="mt-1 text-[11px] bg-indigo-50 border border-indigo-100 rounded px-2 py-1 cursor-default"
+      onClick={e => { e.preventDefault(); e.stopPropagation() }}>
+      <span className="font-semibold text-indigo-900 mr-1">SE note:</span>
+      <span className="text-slate-700">{shown}</span>
+      {short && (
+        <button
+          type="button"
+          onClick={e => { e.stopPropagation(); e.preventDefault(); setExpanded(v => !v) }}
+          className="ml-1 text-indigo-700 hover:text-indigo-900 underline">
+          {expanded ? 'less' : 'more'}
+        </button>
+      )}
+    </div>
+  )
+}
+
