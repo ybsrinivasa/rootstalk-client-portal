@@ -23,6 +23,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import api from '@/lib/api'
+import { BrandChoiceModal, type BrandChoiceItem } from './BrandChoiceModal'
 
 // ─── Shared types ───────────────────────────────────────────────────────
 
@@ -278,6 +279,12 @@ export function AddFromLabelClaimModal({
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  // Brand-choice step. After compose, if the backend returns a
+  // non-empty needs_brand_choice, we stay mounted + render the brand
+  // picker over this modal. User confirms/cancels → then we call
+  // onInserted and the parent closes us.
+  const [brandChoices, setBrandChoices] = useState<BrandChoiceItem[]>([])
+  const [pendingCounts, setPendingCounts] = useState<{ composed: number; duplicates: number } | null>(null)
 
   useEffect(() => {
     api.get<PestRef[]>(`/client/${clientId}/advisory-library/label-claim/pests`, {
@@ -312,15 +319,38 @@ export function AddFromLabelClaimModal({
     if (selected.size === 0) return
     setSubmitting(true); setError('')
     try {
-      const { data } = await api.post<{ composed: unknown[]; duplicates: unknown[] }>(
+      const { data } = await api.post<{
+        composed: unknown[]
+        duplicates: unknown[]
+        needs_brand_choice?: BrandChoiceItem[]
+      }>(
         composeUrl,
         { library_ids: Array.from(selected) },
       )
-      onInserted({ composed: data.composed.length, duplicates: data.duplicates.length })
+      const counts = {
+        composed: data.composed.length,
+        duplicates: data.duplicates.length,
+      }
+      const picks = data.needs_brand_choice || []
+      if (picks.length > 0) {
+        // Stay mounted; BrandChoiceModal renders on top. onInserted
+        // fires after user resolves (confirms or cancels) the picks.
+        setPendingCounts(counts)
+        setBrandChoices(picks)
+      } else {
+        onInserted(counts)
+      }
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } }
       setError(err.response?.data?.detail || 'Insert failed')
     } finally { setSubmitting(false) }
+  }
+
+  function finishBrandStep() {
+    const counts = pendingCounts
+    setBrandChoices([])
+    setPendingCounts(null)
+    if (counts) onInserted(counts)
   }
 
   const uniqueMolecules = useMemo(() => new Set(rows.map(r => r.common_name_of_input || '')).size, [rows])
@@ -412,6 +442,14 @@ export function AddFromLabelClaimModal({
           </div>
         </div>
       </div>
+      {brandChoices.length > 0 && (
+        <BrandChoiceModal
+          clientId={clientId}
+          items={brandChoices}
+          onDone={finishBrandStep}
+          onCancel={finishBrandStep}
+        />
+      )}
     </div>
   )
 }

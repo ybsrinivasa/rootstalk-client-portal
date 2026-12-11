@@ -3,29 +3,22 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import api from '@/lib/api'
 import { getClient } from '@/lib/auth'
 
-// Avoid prop-drilling through 3 render layers (ProblemCard →
-// StageBlock → TimingBlock → PracticeRow). Only PracticeRow + the
-// preview reader need the selection; Context is tidier here than
-// threading props.
-interface SelectionCtx {
-  selected: Set<string>
-  togglePractice: (id: string) => void
-  // Batch toggle for OR/AND groups: if any in the set are already
-  // selected we DESELECT all; otherwise we SELECT all. Handles
-  // the indeterminate case by resolving to "all-in" state.
-  toggleGroup: (ids: string[]) => void
-  // Phase 4 Slice 3 Phase D (2026-12-07) — "Added" badge support.
-  // The lookup takes (problem_name, timing, dedup_key) and returns
-  // the composed entry if that molecule is already in the current
-  // crop's DRAFT SpRec. null = not composed, or no composed-state
-  // data loaded yet.
-  lookupComposed: (problemName: string, timing: string, dkey: string) =>
+// 2026-12-11 — Advisory Library pivoted to reference-only. Compose
+// flows (CHA + LC + Package Library browser-side "Add to …" buttons)
+// are removed; the SE now adds practices from the "+ Add Practice"
+// menu on the Advisory surface itself (CCA Package / CHA SpRec /
+// QA Standard Response). This page shows only a quiet "already in
+// your advisory" indicator so SE knows when a library row is already
+// landed. The SelectionContext kept only `lookupComposed` for the
+// indicator; selection + group-toggle were removed.
+interface IndicatorCtx {
+  // Problem-level lookup (no timing). Returns truthy when any
+  // SpRec Timeline for this crop already carries a Practice with
+  // this dedup_key under this problem.
+  lookupComposed: (problemName: string, dkey: string) =>
     { source: string | null; sp_status: string | null } | null
 }
-const SelectionContext = createContext<SelectionCtx>({
-  selected: new Set(),
-  togglePractice: () => {},
-  toggleGroup: () => {},
+const IndicatorContext = createContext<IndicatorCtx>({
   lookupComposed: () => null,
 })
 
@@ -91,8 +84,7 @@ interface LibraryPractice {
   instructions: string | null
   cosh_match_notes: string | null
 }
-interface LibraryTiming { timing: string; practices: LibraryPractice[] }
-interface LibraryProblem { name: string; timings: LibraryTiming[] }
+interface LibraryProblem { name: string; practices: LibraryPractice[] }
 interface LibraryPayload {
   crop: CropRef
   problems: LibraryProblem[]
@@ -113,24 +105,16 @@ export default function AdvisoryLibraryPage() {
   // Expanded problem accordion state.
   const [openProblems, setOpenProblems] = useState<Set<string>>(new Set())
 
-  // Per-practice selection state. Set of practice ids the SE has
-  // ticked for inclusion in a (future) SpRecommendation. Scoped
-  // to the currently-shown crop — switching crops clears it
-  // (with confirm if non-empty). Slice 5 will wire the Confirm
-  // step to the actual write path.
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [showPreview, setShowPreview] = useState(false)
-
-  // Phase 4 Slice 3 Phase D: bulk composed-state for this crop. Each
-  // entry is keyed on (problem_name_lower, timing_lower, dedup_key)
-  // for fast per-row lookup. Refetched when the crop changes.
+  // Quiet indicator — per-crop bulk map of (problem, dedup_key) tuples
+  // already composed into the SE's SpRecs. Driven by the existing
+  // `/composed-state-by-crop` endpoint (timeline_band in the response
+  // is ignored; the indicator is per-problem, not per-timing).
   const [composedByCrop, setComposedByCrop] = useState<Map<string, { source: string | null; sp_status: string | null }>>(new Map())
   useEffect(() => {
     if (!clientId || !cropId) { setComposedByCrop(new Map()); return }
     api.get<{
       composed: Array<{
         problem_name: string
-        timeline_band: string
         source: string | null
         sp_status: string | null
         dedup_key: {
@@ -153,7 +137,6 @@ export default function AdvisoryLibraryPage() {
           // library row. Mirrors _ws_collapse in the backend resolver
           // (2026-12-09).
           (e.problem_name || '').toLowerCase().replace(/\s+/g, ''),
-          (e.timeline_band || '').trim().toLowerCase(),
           dedupKey(
             e.dedup_key.common_name,
             e.dedup_key.ai_concentration,
@@ -169,10 +152,9 @@ export default function AdvisoryLibraryPage() {
   }, [clientId, cropId])
 
   const lookupComposed = useMemo(
-    () => (problemName: string, timing: string, dk: string) => {
+    () => (problemName: string, dk: string) => {
       const k = [
         problemName.toLowerCase().replace(/\s+/g, ''),
-        timing.trim().toLowerCase(),
         dk,
       ].join('||')
       return composedByCrop.get(k) || null
@@ -191,56 +173,19 @@ export default function AdvisoryLibraryPage() {
     if (!clientId || !cropId) { setLibrary(null); return }
     setLibLoading(true)
     setOpenProblems(new Set())
-    setSelected(new Set())
     api.get<LibraryPayload>(`/client/${clientId}/advisory-library/${cropId}`)
       .then(r => setLibrary(r.data))
       .finally(() => setLibLoading(false))
   }, [clientId, cropId])
 
   function handleCropChange(nextId: string) {
-    if (selected.size > 0 && nextId !== cropId) {
-      if (!window.confirm(
-        `You have ${selected.size} practice${selected.size === 1 ? '' : 's'} `
-        + `selected. Switching crop will clear the selection. Continue?`
-      )) return
-    }
     setCropId(nextId)
-  }
-
-  function togglePractice(id: string) {
-    setSelected(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
-
-  function toggleGroup(ids: string[]) {
-    setSelected(prev => {
-      const next = new Set(prev)
-      // If ALL members are already selected → deselect all.
-      // Otherwise (none or some) → select all.
-      const allIn = ids.every(id => next.has(id))
-      if (allIn) {
-        for (const id of ids) next.delete(id)
-      } else {
-        for (const id of ids) next.add(id)
-      }
-      return next
-    })
-  }
-
-  function clearSelection() {
-    setSelected(new Set())
   }
 
   const totals = useMemo(() => {
     if (!library) return { problems: 0, practices: 0 }
     let practices = 0
-    for (const p of library.problems) {
-      for (const t of p.timings) practices += t.practices.length
-    }
+    for (const p of library.problems) practices += p.practices.length
     return { problems: library.problems.length, practices }
   }, [library])
 
@@ -267,12 +212,12 @@ export default function AdvisoryLibraryPage() {
         <h1 className="text-2xl font-bold text-slate-900">Advisory Library</h1>
         <p className="text-slate-500 text-sm mt-0.5">
           {source === 'advisory'
-            ? 'SA-curated practices per problem. Pick a crop, tick the practices you want, then Add to recommendation.'
+            ? 'SA-curated practices per problem — reference. Add practices to an advisory via the "+ Add Practice" menu on the CCA Package / CHA SpRec / QA Standard Response Timeline itself.'
             : source === 'label-claim'
-              ? 'CIBRC-approved molecules per crop (+ optional pest filter). Pick a crop, tick molecules, then add to a CHA SpRec or a CCA Package Timeline. Build groupings via the +Add Relation modal post-compose.'
+              ? 'CIBRC-approved molecules per crop (+ optional pest filter) — reference. Add molecules via the "+ Add Practice → Add from Label Claim" menu on an advisory Timeline.'
               : source === 'brand-list'
-                ? 'Brands sourced from Cosh for the Manufacturers linked to this Client. Picks here auto-attach to matching Input practices on compose.'
-                : 'SA+CM-curated practices per crop + category. Tick practices, then pick a destination Package + Timeline to insert them.'}
+                ? 'Brands sourced from Cosh for the Manufacturers linked to this Client. Auto-attach to matching Input practices when you compose from Label Claim.'
+                : 'SA+CM-curated practices per crop + category — reference. Add practices via the "+ Add Practice → Add from Package Library" menu on a CCA Package / QA Standard Response Timeline.'}
         </p>
       </div>
 
@@ -373,32 +318,7 @@ export default function AdvisoryLibraryPage() {
       )}
 
       {library && !libLoading && library.problems.length > 0 && (
-        <SelectionContext.Provider value={{ selected, togglePractice, toggleGroup, lookupComposed }}>
-          {/* Sticky selection action bar — scrolls with the user so
-              the "Add to recommendation" CTA is always one click
-              away no matter how deep they are in the Problem
-              accordion. */}
-          {selected.size > 0 && (
-            <div className="sticky top-2 z-10 bg-emerald-600 text-white rounded-xl px-4 py-2.5 flex items-center justify-between shadow">
-              <div className="text-sm">
-                <span className="font-semibold">{selected.size}</span>
-                {' '}practice{selected.size === 1 ? '' : 's'} selected
-              </div>
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={clearSelection}
-                  className="text-xs text-emerald-100 hover:text-white underline">
-                  Clear
-                </button>
-                <button
-                  onClick={() => setShowPreview(true)}
-                  className="text-xs bg-white text-emerald-700 hover:bg-emerald-50 font-medium px-3 py-1.5 rounded">
-                  Add to recommendation →
-                </button>
-              </div>
-            </div>
-          )}
-
+        <IndicatorContext.Provider value={{ lookupComposed }}>
           <div className="space-y-3">
             {library.problems.map(p => (
               <ProblemCard
@@ -409,17 +329,7 @@ export default function AdvisoryLibraryPage() {
               />
             ))}
           </div>
-        </SelectionContext.Provider>
-      )}
-
-      {showPreview && library && clientId && (
-        <PreviewPanel
-          library={library}
-          selectedIds={selected}
-          clientId={clientId}
-          onClose={() => setShowPreview(false)}
-          onComposed={clearSelection}
-        />
+        </IndicatorContext.Provider>
       )}
       </>
       )}
@@ -434,11 +344,15 @@ function ProblemCard({ problem, open, onToggle }: {
   open: boolean
   onToggle: () => void
 }) {
-  const practiceCount = useMemo(() => {
-    let n = 0
-    for (const t of problem.timings) n += t.practices.length
-    return n
-  }, [problem])
+  // Display-layer sort (user call 2026-12-08) — mirror of the rank
+  // used when the compose flow still existed. Keeps IPM sequencing
+  // consistent for the reader.
+  const sortedPractices = useMemo(
+    () => [...problem.practices].sort(
+      (a, b) => librarySequenceRank(a) - librarySequenceRank(b)
+    ),
+    [problem],
+  )
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -448,184 +362,18 @@ function ProblemCard({ problem, open, onToggle }: {
         <div className="flex items-center gap-3">
           <span className="text-base font-semibold text-slate-900">{problem.name}</span>
           <span className="text-xs text-slate-500">
-            {practiceCount} practice{practiceCount !== 1 ? 's' : ''}
+            {problem.practices.length} practice{problem.practices.length !== 1 ? 's' : ''}
           </span>
         </div>
         <span className="text-slate-400 text-sm">{open ? '▾' : '▸'}</span>
       </button>
       {open && (
-        <div className="border-t border-slate-100 px-5 py-3 space-y-3">
-          {problem.timings.map(t => (
-            <TimingBlock key={t.timing} timing={t} problemName={problem.name} />
+        <div className="border-t border-slate-100 px-5 py-3 space-y-1.5">
+          {sortedPractices.map(p => (
+            <PracticeRow key={p.id} p={p} problemName={problem.name} />
           ))}
         </div>
       )}
-    </div>
-  )
-}
-
-function TimingBlock({ timing, problemName }: { timing: LibraryTiming; problemName: string }) {
-  // Group practices into three visual kinds:
-  //   or_group   — consecutive non-zero OR values; ONE checkbox at the
-  //                group level (user call 2026-12-04)
-  //   and_group  — non-OR practices sharing an and_group number ≥ 1;
-  //                also ONE checkbox at the group level (user call
-  //                2026-12-04: symmetry with OR — "apply these
-  //                together" is ONE decision too)
-  //   standalone — everything else, per-practice checkbox
-  // OR takes precedence over AND when both are set on a practice
-  // (combo-alternative pattern — the OR wrapper covers all its
-  // members including those with shared AND bundles inside).
-  const groups = useMemo(() => {
-    type Group = { kind: 'or_group' | 'and_group' | 'standalone'; items: LibraryPractice[] }
-    const out: Group[] = []
-    let orRun: LibraryPractice[] = []
-    const andBucketIdx = new Map<number, number>()  // and_group → index in out
-    for (const pr of timing.practices) {
-      if (pr.or_group >= 1) {
-        orRun.push(pr)
-        continue
-      }
-      // Flush any current OR run before emitting non-OR groups.
-      if (orRun.length) {
-        out.push({ kind: 'or_group', items: orRun })
-        orRun = []
-      }
-      if (pr.and_group >= 1) {
-        const existingIdx = andBucketIdx.get(pr.and_group)
-        if (existingIdx !== undefined) {
-          out[existingIdx].items.push(pr)
-        } else {
-          out.push({ kind: 'and_group', items: [pr] })
-          andBucketIdx.set(pr.and_group, out.length - 1)
-        }
-      } else {
-        out.push({ kind: 'standalone', items: [pr] })
-      }
-    }
-    if (orRun.length) out.push({ kind: 'or_group', items: orRun })
-    // IPM sequence sort (user call 2026-12-08): each group takes the
-    // min rank of its members; tie-break by original index so OR/AND
-    // identity + source_row ordering within a rank bucket stay
-    // stable. Pure display-layer — doesn't touch backend data.
-    return out
-      .map((g, idx) => ({
-        ...g,
-        _rank: Math.min(...g.items.map(librarySequenceRank)),
-        _idx: idx,
-      }))
-      .sort((a, b) => a._rank - b._rank || a._idx - b._idx)
-  }, [timing])
-
-  return (
-    <div>
-      <div className="text-xs font-medium text-slate-600 mb-1.5">
-        {timing.timing}
-      </div>
-      <div className="space-y-2">
-        {groups.map((g, i) => (
-          g.kind === 'or_group' && g.items.length >= 2 ? (
-            <OrGroupBlock key={i} items={g.items} problemName={problemName} timing={timing.timing} />
-          ) : g.kind === 'and_group' && g.items.length >= 2 ? (
-            <AndGroupBlock key={i} items={g.items} problemName={problemName} timing={timing.timing} />
-          ) : (
-            // Singleton OR run / singleton AND bundle (post-dedup) or
-            // standalone — render as a standalone practice; a wrapper
-            // around one member is semantically meaningless.
-            <PracticeRow key={g.items[0].id} p={g.items[0]} showCheckbox={true}
-              problemName={problemName} timing={timing.timing} />
-          )
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function OrGroupBlock({ items, problemName, timing }: { items: LibraryPractice[]; problemName: string; timing: string }) {
-  const { selected, toggleGroup, lookupComposed } = useContext(SelectionContext)
-  const allIn = items.every(p => selected.has(p.id))
-  const someIn = items.some(p => selected.has(p.id))
-  // Phase D follow-up (2026-12-08): if every member of the group is
-  // already composed (per composed-state), show the group as "Added"
-  // too — pre-ticked disabled checkbox + chip on header. Prevents
-  // the user confusion of individual members showing ✓ Added but the
-  // group's own checkbox being empty.
-  const allAdded = items.every(p => !!lookupComposed(
-    problemName, timing,
-    dedupKey(p.common_name_of_input, p.ai_concentration, p.formulation_type, p.application_method, p.general_information || p.instructions),
-  ))
-  const ringClass = (allIn || allAdded) ? 'ring-2 ring-emerald-500' : ''
-  const ids = items.map(p => p.id)
-  return (
-    <div className={`border-l-2 border-sky-300 pl-3 py-1.5 pr-2 ${allAdded ? 'bg-emerald-50/60' : 'bg-sky-50/50'} rounded-r ${ringClass}`}>
-      <div className="flex items-start gap-2">
-        <input
-          type="checkbox"
-          checked={allIn || allAdded}
-          disabled={allAdded}
-          // Indeterminate state via a ref callback: React's checked prop
-          // doesn't cover the tri-state visually, so we set the DOM flag.
-          ref={el => { if (el) el.indeterminate = someIn && !allIn && !allAdded }}
-          onChange={() => toggleGroup(ids)}
-          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0 disabled:opacity-70"
-          aria-label="Select OR group"
-        />
-        <div className="flex-1 min-w-0">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-700 mb-1 flex items-center gap-2">
-            <span>OR — pick one</span>
-            {allAdded && (
-              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold normal-case tracking-normal">
-                ✓ Added
-              </span>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false}
-              problemName={problemName} timing={timing} />)}
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function AndGroupBlock({ items, problemName, timing }: { items: LibraryPractice[]; problemName: string; timing: string }) {
-  const { selected, toggleGroup, lookupComposed } = useContext(SelectionContext)
-  const allIn = items.every(p => selected.has(p.id))
-  const someIn = items.some(p => selected.has(p.id))
-  const allAdded = items.every(p => !!lookupComposed(
-    problemName, timing,
-    dedupKey(p.common_name_of_input, p.ai_concentration, p.formulation_type, p.application_method, p.general_information || p.instructions),
-  ))
-  const ringClass = (allIn || allAdded) ? 'ring-2 ring-violet-500' : ''
-  const ids = items.map(p => p.id)
-  return (
-    <div className={`border-l-2 border-violet-300 pl-3 py-1.5 pr-2 ${allAdded ? 'bg-emerald-50/60' : 'bg-violet-50/40'} rounded-r ${ringClass}`}>
-      <div className="flex items-start gap-2">
-        <input
-          type="checkbox"
-          checked={allIn || allAdded}
-          disabled={allAdded}
-          ref={el => { if (el) el.indeterminate = someIn && !allIn && !allAdded }}
-          onChange={() => toggleGroup(ids)}
-          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500 cursor-pointer shrink-0 disabled:opacity-70"
-          aria-label="Select AND bundle"
-        />
-        <div className="flex-1 min-w-0">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-violet-700 mb-1 flex items-center gap-2">
-            <span>AND — apply together</span>
-            {allAdded && (
-              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold normal-case tracking-normal">
-                ✓ Added
-              </span>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            {items.map(pr => <PracticeRow key={pr.id} p={pr} showCheckbox={false}
-              problemName={problemName} timing={timing} />)}
-          </div>
-        </div>
-      </div>
     </div>
   )
 }
@@ -639,363 +387,15 @@ function l0Tint(l0: string | null) {
   return 'bg-white border-slate-200'
 }
 
-// ─── Preview panel ───────────────────────────────────────────────────
 
-interface BrandOption {
-  brand_cosh_id: string
-  brand_name: string
-  manufacturer_cosh_id: string
-  manufacturer_name: string | null
-}
-
-interface BrandChoiceItem {
-  practice_id: string
-  sp_id?: string
-  problem_name?: string
-  timeline?: string
-  common_name?: string | null
-  ai_concentration?: string | null
-  formulation_type?: string | null
-  options: BrandOption[]
-}
-
-interface ComposeResult {
-  created: {
-    sp_id: string
-    problem_name: string
-    problem_cosh_id: string
-    timeline_count: number
-    practice_count: number
-  }[]
-  unresolved_problems: string[]
-  blocked_by_active?: {
-    problem_name: string
-    problem_cosh_id: string
-    active_sp_id: string
-  }[]
-  needs_brand_choice?: BrandChoiceItem[]
-  totals: {
-    recommendations: number
-    timelines: number
-    practices: number
-  }
-}
-
-function PreviewPanel({ library, selectedIds, clientId, onClose, onComposed }: {
-  library: LibraryPayload
-  selectedIds: Set<string>
-  clientId: string
-  onClose: () => void
-  onComposed: () => void
-}) {
-  const [submitting, setSubmitting] = useState(false)
-  const [result, setResult] = useState<ComposeResult | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  // Backend already dedups across stages in the library response, so
-  // the preview is a simple walk of selected practices grouped by
-  // Problem → Timing. No additional dedup needed here.
-  const grouped = useMemo(() => {
-    const problems: Record<string, Record<string, LibraryPractice[]>> = {}
-    let selectedCount = 0
-    for (const pr of library.problems) {
-      for (const t of pr.timings) {
-        for (const pp of t.practices) {
-          if (!selectedIds.has(pp.id)) continue
-          selectedCount++
-          const pBucket = problems[pr.name] ||= {}
-          const list = pBucket[t.timing] ||= []
-          list.push(pp)
-        }
-      }
-    }
-    return { problems, selectedCount }
-  }, [library, selectedIds])
-
-  async function handleConfirm() {
-    setSubmitting(true)
-    setError(null)
-    try {
-      const problems = buildPayload(library, selectedIds)
-      const { data } = await api.post<ComposeResult>(
-        `/client/${clientId}/advisory-library/compose`,
-        { crop_cosh_id: library.crop.cosh_id, problems },
-      )
-      setResult(data)
-    } catch (err: unknown) {
-      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-      setError(
-        typeof detail === 'string'
-          ? detail
-          : (detail && typeof detail === 'object' && 'message' in detail)
-            ? String((detail as { message: unknown }).message)
-            : 'Compose failed. Check the console.'
-      )
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  // When a blocked problem is "Start new version"ed: clone-to-draft on
-  // the active_sp_id, then re-compose the whole payload. The composer
-  // is idempotent (dedup by element key), so previously-created DRAFTs
-  // in `result.created` won't duplicate.
-  async function handleStartNewVersion(activeSpId: string) {
-    setSubmitting(true)
-    setError(null)
-    try {
-      await api.post(
-        `/client/${clientId}/sp-recommendations/${activeSpId}/clone-to-draft`,
-        {},
-      )
-      const problems = buildPayload(library, selectedIds)
-      const { data } = await api.post<ComposeResult>(
-        `/client/${clientId}/advisory-library/compose`,
-        { crop_cosh_id: library.crop.cosh_id, problems },
-      )
-      setResult(data)
-    } catch (err: unknown) {
-      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-      setError(
-        typeof detail === 'string'
-          ? detail
-          : (detail && typeof detail === 'object' && 'message' in detail)
-            ? String((detail as { message: unknown }).message)
-            : 'Could not start a new version.'
-      )
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  // After a successful compose, render the success state instead of
-  // the preview — dismissing it closes the panel AND clears the
-  // selection in the parent (onComposed callback). If any practices
-  // need a brand pick (multi-match), open the Brand Choice modal
-  // overlay BEFORE the success state so the SE resolves them first.
-  if (result) {
-    const anyUnresolved = result.unresolved_problems.length > 0
-    const anyBlocked = (result.blocked_by_active?.length || 0) > 0
-    const brandChoiceItems = result.needs_brand_choice || []
-    if (brandChoiceItems.length > 0) {
-      return (
-        <BrandChoiceModal
-          clientId={clientId}
-          items={brandChoiceItems}
-          onDone={() => setResult(r => r ? { ...r, needs_brand_choice: [] } : r)}
-          onCancel={() => setResult(r => r ? { ...r, needs_brand_choice: [] } : r)}
-        />
-      )
-    }
-    return (
-      <div
-        className="fixed inset-0 bg-slate-900/50 z-40 flex items-end md:items-center justify-center p-4"
-        onClick={() => { onComposed(); onClose() }}>
-        <div
-          className="bg-white rounded-xl max-w-xl w-full max-h-[85vh] overflow-y-auto"
-          onClick={e => e.stopPropagation()}>
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h3 className="text-base font-semibold text-slate-900">
-              {result.totals.recommendations > 0
-                ? '✓ Recommendation drafts created'
-                : 'Nothing was created'}
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {result.totals.recommendations} draft recommendation{result.totals.recommendations === 1 ? '' : 's'}
-              {' · '}
-              {result.totals.timelines} timeline{result.totals.timelines === 1 ? '' : 's'}
-              {' · '}
-              {result.totals.practices} practice{result.totals.practices === 1 ? '' : 's'}
-            </p>
-          </div>
-          <div className="p-5 space-y-4">
-            {result.created.length > 0 && (
-              <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">
-                  Created
-                </h4>
-                <ul className="text-sm text-slate-700 space-y-1">
-                  {result.created.map(c => (
-                    <li key={c.sp_id} className="flex items-center justify-between gap-3">
-                      <span className="font-medium text-slate-900">{c.problem_name}</span>
-                      <span className="text-xs text-slate-500">
-                        {c.timeline_count} tl · {c.practice_count} pr
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                <p className="mt-3 text-xs text-slate-500">
-                  Find them under <span className="font-medium">CHA · Specific Problems</span> as DRAFTs.
-                </p>
-              </div>
-            )}
-            {anyUnresolved && (
-              <div className="bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-amber-800 mb-1">
-                  Not created — problem not in Cosh
-                </h4>
-                <ul className="text-sm text-amber-900 list-disc list-outside pl-5 space-y-0.5">
-                  {result.unresolved_problems.map(p => (
-                    <li key={p}>{p}</li>
-                  ))}
-                </ul>
-                <p className="mt-2 text-xs text-amber-700">
-                  These problems don&apos;t match a &quot;{library.crop.name_en} - X&quot; entry in the Cosh
-                  biological_names catalog. Add them to Cosh (or rename in the uploaded doc) and re-try.
-                </p>
-              </div>
-            )}
-            {anyBlocked && (
-              <div className="bg-rose-50 border border-rose-200 rounded-md px-3 py-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-rose-800 mb-1">
-                  Blocked — advisory is Active
-                </h4>
-                <p className="text-xs text-rose-700 mb-2">
-                  These problems already have a Published advisory. Start a new version to add practices on top of the live one.
-                </p>
-                <ul className="text-sm text-rose-900 space-y-2">
-                  {(result.blocked_by_active || []).map(b => (
-                    <li key={b.problem_cosh_id} className="flex items-center justify-between gap-3">
-                      <span className="font-medium">{b.problem_name}</span>
-                      <button
-                        onClick={() => handleStartNewVersion(b.active_sp_id)}
-                        disabled={submitting}
-                        className="text-xs bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 text-white font-medium px-3 py-1 rounded-md">
-                        {submitting ? 'Starting…' : 'Start new version'}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-          <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3 flex items-center justify-end">
-            <button
-              onClick={() => { onComposed(); onClose() }}
-              className="text-sm bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium px-4 py-1.5 rounded-md">
-              Done
-            </button>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div
-      className="fixed inset-0 bg-slate-900/50 z-40 flex items-end md:items-center justify-center p-4"
-      onClick={onClose}>
-      <div
-        className="bg-white rounded-xl max-w-3xl w-full max-h-[85vh] overflow-y-auto"
-        onClick={e => e.stopPropagation()}>
-        <div className="sticky top-0 bg-white px-5 py-3 border-b border-slate-200 flex items-center justify-between z-10">
-          <div>
-            <h3 className="text-base font-semibold text-slate-900">Add to recommendation — preview</h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {grouped.selectedCount} selected · {library.crop.name_en}
-            </p>
-          </div>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-800">✕</button>
-        </div>
-
-        <div className="p-5 space-y-5">
-          {Object.entries(grouped.problems).map(([problem, timings]) => (
-            <div key={problem}>
-              <h4 className="text-sm font-semibold text-slate-900 mb-2">{problem}</h4>
-              <div className="space-y-2 pl-2 border-l-2 border-slate-100">
-                {Object.entries(timings).map(([timing, practices]) => (
-                  <div key={timing}>
-                    <div className="text-xs font-medium text-slate-600 mb-1">{timing}</div>
-                    <ul className="text-xs text-slate-700 space-y-0.5 pl-3 list-disc list-outside marker:text-slate-300">
-                      {practices.map(pr => (
-                        <li key={pr.id}>
-                          {pr.l0 === 'General Information'
-                            ? (pr.general_information || '(no text)')
-                            : (
-                              <>
-                                <span className="font-medium">{pr.common_name_of_input || '(no name)'}</span>
-                                {(pr.dosage_qty || pr.dosage_unit) && (
-                                  <span className="text-slate-500"> · {pr.dosage_qty}{pr.dosage_unit ? ` ${pr.dosage_unit}` : ''}</span>
-                                )}
-                                {pr.application_method && (
-                                  <span className="text-slate-500"> · {pr.application_method}</span>
-                                )}
-                              </>
-                            )}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3 flex items-center justify-between gap-3">
-          <div className="text-xs text-red-600">
-            {error && `✗ ${error}`}
-          </div>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={onClose}
-              disabled={submitting}
-              className="text-sm text-slate-600 hover:text-slate-900 px-3 py-1.5 disabled:opacity-50">
-              Back
-            </button>
-            <button
-              onClick={handleConfirm}
-              disabled={submitting}
-              className="text-sm bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium px-4 py-1.5 rounded-md">
-              {submitting ? 'Creating…' : 'Confirm'}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-interface PayloadPerProblem {
-  crop_cosh_id: string
-  problem_name: string
-  stages: {
-    stage: string
-    timings: { timing: string; practice_ids: string[] }[]
-  }[]
-}
-
-// Backend `/compose` still expects the stage-nested payload shape it
-// was built with. Since the library view hides stages (the composer
-// collapses anyway), we wrap the flat (problem → timing → ids) into
-// a single synthetic stage so the backend contract is untouched.
-function buildPayload(library: LibraryPayload, selectedIds: Set<string>): PayloadPerProblem[] {
-  const out: PayloadPerProblem[] = []
-  for (const problem of library.problems) {
-    const timings: { timing: string; practice_ids: string[] }[] = []
-    for (const timing of problem.timings) {
-      const ids = timing.practices.filter(p => selectedIds.has(p.id)).map(p => p.id)
-      if (ids.length > 0) timings.push({ timing: timing.timing, practice_ids: ids })
-    }
-    if (timings.length > 0) {
-      out.push({
-        crop_cosh_id: library.crop.cosh_id,
-        problem_name: problem.name,
-        stages: [{ stage: '*', timings }],
-      })
-    }
-  }
-  return out
-}
-
-function PracticeRow({ p, showCheckbox = true, problemName, timing }: {
-  p: LibraryPractice; showCheckbox?: boolean; problemName: string; timing: string;
+function PracticeRow({ p, problemName }: {
+  p: LibraryPractice; problemName: string;
 }) {
   const isInfo = p.l0 === 'General Information'
-  const { selected, togglePractice, lookupComposed } = useContext(SelectionContext)
-  const isChecked = selected.has(p.id)
-  // Phase 4 Slice 3 Phase D: already-composed lookup. Computes the
-  // dedup key from this row's fields and consults the parent-level
-  // map of currently-composed practices for (problem, timing).
+  const { lookupComposed } = useContext(IndicatorContext)
+  // Problem-level quiet indicator (2026-12-11). No timing component —
+  // if any Timeline for this problem already carries a Practice with
+  // this dedup_key, we mark the row as "in advisory".
   const dk = dedupKey(
     p.common_name_of_input,
     p.ai_concentration,
@@ -1003,24 +403,10 @@ function PracticeRow({ p, showCheckbox = true, problemName, timing }: {
     p.application_method,
     p.general_information || p.instructions,
   )
-  const composedEntry = lookupComposed(problemName, timing, dk)
-  const addedBadge = !!composedEntry
-  // Within an OR group the parent block's checkbox controls selection;
-  // the inner row doesn't show its own ring either, to keep the
-  // visual a single contiguous group selection state.
-  const ringClass = showCheckbox && isChecked ? 'ring-2 ring-emerald-500' : ''
+  const composedEntry = lookupComposed(problemName, dk)
+  const inAdvisory = !!composedEntry
   return (
-    <div className={`border ${l0Tint(p.l0)} ${ringClass} ${addedBadge ? 'bg-emerald-50/60' : ''} rounded-md px-3 py-2 flex gap-2`}>
-      {showCheckbox && (
-        <input
-          type="checkbox"
-          checked={isChecked || addedBadge}
-          onChange={() => togglePractice(p.id)}
-          disabled={addedBadge}
-          className="mt-1 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0 disabled:cursor-not-allowed disabled:opacity-70"
-          aria-label="Select practice"
-        />
-      )}
+    <div className={`border ${l0Tint(p.l0)} ${inAdvisory ? 'bg-emerald-50/60' : ''} rounded-md px-3 py-2`}>
       <div className="flex-1 min-w-0">
       <div className="flex items-start gap-2 flex-wrap text-xs">
         {p.l0 && (
@@ -1028,26 +414,10 @@ function PracticeRow({ p, showCheckbox = true, problemName, timing }: {
             {p.l0}{p.l2 ? ` · ${p.l2}` : ''}
           </span>
         )}
-        {addedBadge && (
-          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
-            ✓ Added
-          </span>
-        )}
-        {addedBadge && composedEntry?.source === 'LABEL_CLAIM' && (
-          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded"
-            title="Added via CIBRC Label Claim picker">
-            via Label Claim
-          </span>
-        )}
-        {addedBadge && composedEntry?.source === 'ADVISORY_LIBRARY' && (
-          <span className="text-[10px] bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded"
-            title="Added via SA Advisory Library picker">
-            via Advisory
-          </span>
-        )}
-        {p.and_group >= 1 && (
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-700 bg-violet-100 px-1.5 py-0.5 rounded">
-            AND-{p.and_group}
+        {inAdvisory && (
+          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold"
+            title="This practice is already in your advisory for this crop + problem.">
+            ✓ in advisory
           </span>
         )}
       </div>
@@ -1099,74 +469,21 @@ function PracticeRow({ p, showCheckbox = true, problemName, timing }: {
 
 
 // ═══════════════════════════════════════════════════════════════════════
-// Label Claim browser (Phase 4 Slice 3 Phase B, 2026-12-07)
+// Label Claim browser (2026-12-11, reference-only)
 //
-// Sibling to the Advisory Library browser above. Flat per-pest list of
-// CIBRC-approved molecules. User flow:
-//   1. Pick chemistry sub-tab (just Insecticides for MVP)
-//   2. Pick crop → pest dropdown populates
-//   3. Pest-level view (default) shows rows for that pest; Crop-level
-//      shows all rows for the crop + a "approved for X pest" chip on
-//      each row (fallback when SE has a specific molecule in mind).
-//   4. Multi-select molecules with checkboxes.
-//   5. Add: 3-way button for Independent / OR group / AND group.
-//      (Phase B stops here — Add is disabled with a "Phase C" tooltip;
-//       Phase C will wire the compose into SpRecommendation.)
+// Flat per-pest list of CIBRC-approved molecules. Pick chemistry →
+// crop → pest (or crop-level view). Quiet "✓ in advisory" chip shows
+// when a molecule is already landed on any SpRec Timeline for the
+// current crop. Add-to-advisory happens from the advisory surface's
+// own "+ Add Practice → Add from Label Claim" menu, not here.
 // ═══════════════════════════════════════════════════════════════════════
 
 type LCViewMode = 'by-pest' | 'by-crop'
 
-// Canonical Timeline bands per Phase 2-3 crop_health_normaliser.
-// Any Label Claim compose must land under one of these — they align
-// with the Timeline model used by SpRecommendation downstream, so
-// Phase C's compose endpoint can slot the composed Practice rows
-// into the same structure the SA Advisory Library picks use.
-const TIMELINE_OPTIONS = [
-  '0 to 5 days',
-  '5 to 10 days',
-  '10 to 15 days',
-  '15 to 20 days',
-  '20 to 25 days',
-  '25 to 30 days',
-] as const
-const DEFAULT_TIMELINE = '0 to 5 days'
-
-interface ComposeResponse {
-  sp_rec_id: string
-  timeline_id: string
-  composed: Array<{ library_id: string; practice_id: string; common_name: string | null }>
-  duplicates: Array<{ library_id: string; common_name: string | null; existing_practice_id: string }>
-  needs_brand_choice?: BrandChoiceItem[]
-  relation_type: string
-}
-
-interface ComposedStateEntry {
-  practice_id: string
-  source: string | null
-  dedup_key: {
-    common_name: string
-    ai_concentration: string
-    formulation_type: string
-    application_method: string
-    description: string
-  }
-  relation_id: string | null
-  relation_type: string | null
-}
-
-interface ComposedStateResponse {
-  sp_rec_id: string | null
-  sp_status: string | null
-  timeline_id: string | null
-  composed: ComposedStateEntry[]
-}
-
-type GroupType = 'INDEPENDENT' | 'OR' | 'AND'
-
 
 // IPM sequence rank for an AL library Practice (string labels, not
-// canonical IDs). Mirrors the composed-Practice rank in the SP detail
-// page so both views order identically. User call 2026-12-08.
+// canonical IDs). Pure display sort within a Problem accordion.
+// User call 2026-12-08.
 function librarySequenceRank(p: LibraryPractice): number {
   const l0 = (p.l0 || '').toLowerCase()
   const l2 = (p.l2 || '').toLowerCase()
@@ -1211,91 +528,43 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
   const [cropId, setCropId] = useState<string>('')
   const [pests, setPests] = useState<PestRef[]>([])
   const [pestId, setPestId] = useState<string>('')
-  const [timeline, setTimeline] = useState<string>(DEFAULT_TIMELINE)
   const [viewMode, setViewMode] = useState<LCViewMode>('by-pest')
   const [rows, setRows] = useState<LabelClaimRow[]>([])
   const [loading, setLoading] = useState(false)
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [composing, setComposing] = useState(false)
-  const [toast, setToast] = useState<{
-    kind: 'success' | 'error'
-    message: string
-  } | null>(null)
-  const [composedState, setComposedState] = useState<ComposedStateResponse | null>(null)
-  const [brandChoices, setBrandChoices] = useState<BrandChoiceItem[]>([])
-  // 2026-12-11 — LC → CCA Timeline destination picker.
-  const [showCcaDest, setShowCcaDest] = useState(false)
-  const [activeBlock, setActiveBlock] = useState<{
-    active_sp_id: string
-    pending_group_type: GroupType
-  } | null>(null)
+  // Quiet indicator — crop-wide set of dedup_keys already composed
+  // into ANY SpRec for this crop. We ignore `source` for the LC
+  // indicator: a molecule already in the SpRec is a molecule already
+  // in the SpRec regardless of how it got there.
+  const [composedDedupKeys, setComposedDedupKeys] = useState<Set<string>>(new Set())
 
-  async function refreshComposedState(
-    cid: string, pid: string, tb: string,
-  ) {
-    if (!cid || !pid || !tb) { setComposedState(null); return }
-    try {
-      const r = await api.get<ComposedStateResponse>(
-        `/client/${clientId}/advisory-library/composed-state`,
-        { params: { crop_cosh_id: cid, pest_cosh_id: pid, timeline_band: tb } },
-      )
-      setComposedState(r.data)
-    } catch {
-      setComposedState(null)
-    }
-  }
-
-  // Re-fetch whenever the (crop, pest, timeline) tuple changes — the
-  // "Added" marks are scoped to the CURRENT compose target.
   useEffect(() => {
-    refreshComposedState(cropId, pestId, timeline)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cropId, pestId, timeline])
+    if (!cropId) { setComposedDedupKeys(new Set()); return }
+    api.get<{
+      composed: Array<{
+        dedup_key: {
+          common_name: string
+          ai_concentration: string
+          formulation_type: string
+          application_method: string
+          description: string
+        }
+      }>
+    }>(`/client/${clientId}/advisory-library/composed-state-by-crop`, {
+      params: { crop_cosh_id: cropId },
+    }).then(r => {
+      const s = new Set<string>()
+      for (const e of r.data.composed) {
+        s.add(dedupKey(
+          e.dedup_key.common_name,
+          e.dedup_key.ai_concentration,
+          e.dedup_key.formulation_type,
+          e.dedup_key.application_method,
+        ))
+      }
+      setComposedDedupKeys(s)
+    }).catch(() => setComposedDedupKeys(new Set()))
+  }, [clientId, cropId])
 
-  // Build a map: dedup_key → {relation_id, relation_type, practice_id}
-  // for fast row-level lookup during render.
-  const composedByKey = useMemo(() => {
-    const m = new Map<string, ComposedStateEntry>()
-    for (const e of composedState?.composed || []) {
-      const k = dedupKey(
-        e.dedup_key.common_name,
-        e.dedup_key.ai_concentration,
-        e.dedup_key.formulation_type,
-        e.dedup_key.application_method,
-        e.dedup_key.description,
-      )
-      m.set(k, e)
-    }
-    return m
-  }, [composedState])
-
-  // Assign a visual letter (A, B, C, ...) per distinct relation_id so
-  // group members render with the same badge letter + (bonus) same
-  // Tailwind color class. Stable within a single composed-state fetch.
-  const relationBadges = useMemo(() => {
-    const seen = new Map<string, { letter: string; type: string; color: string }>()
-    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-    const colors = [
-      'bg-indigo-100 text-indigo-800',
-      'bg-fuchsia-100 text-fuchsia-800',
-      'bg-sky-100 text-sky-800',
-      'bg-amber-100 text-amber-800',
-      'bg-lime-100 text-lime-800',
-      'bg-rose-100 text-rose-800',
-    ]
-    for (const e of composedState?.composed || []) {
-      if (!e.relation_id || seen.has(e.relation_id)) continue
-      const idx = seen.size
-      seen.set(e.relation_id, {
-        letter: letters[idx % letters.length],
-        type: e.relation_type || 'OR',
-        color: colors[idx % colors.length],
-      })
-    }
-    return seen
-  }, [composedState])
-
-  // 1. Chemistry classes load once.
   useEffect(() => {
     api.get<ChemistryClassRef[]>(
       `/client/${clientId}/advisory-library/label-claim/chemistry-classes`
@@ -1308,7 +577,6 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientId])
 
-  // 2. Crops reload when chemistry changes.
   useEffect(() => {
     if (!chemistryClass) return
     setCropId('')
@@ -1320,7 +588,6 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
     ).then(r => setCrops(r.data))
   }, [clientId, chemistryClass])
 
-  // 3. Pests reload when crop changes.
   useEffect(() => {
     if (!cropId) { setPests([]); setPestId(''); setRows([]); return }
     api.get<PestRef[]>(
@@ -1331,9 +598,7 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
     setRows([])
   }, [clientId, cropId, chemistryClass])
 
-  // 4. Rows load based on view mode + selections.
   useEffect(() => {
-    setSelected(new Set())
     if (!cropId) { setRows([]); return }
     if (viewMode === 'by-pest' && !pestId) { setRows([]); return }
     setLoading(true)
@@ -1350,118 +615,8 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
       .finally(() => setLoading(false))
   }, [clientId, chemistryClass, cropId, pestId, viewMode])
 
-  function toggleRow(id: string) {
-    setSelected(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id); else next.add(id)
-      return next
-    })
-  }
-
-  function clearSel() { setSelected(new Set()) }
-
-  // Auto-dismiss toast after 6s so it doesn't stick on the screen.
-  useEffect(() => {
-    if (!toast) return
-    const t = setTimeout(() => setToast(null), 6000)
-    return () => clearTimeout(t)
-  }, [toast])
-
-  async function doCompose(groupType: GroupType) {
-    const r = await api.post<ComposeResponse>(
-      `/client/${clientId}/advisory-library/label-claim/compose`,
-      {
-        crop_cosh_id: cropId,
-        pest_cosh_id: pestId,
-        timeline_band: timeline,
-        group_type: groupType,
-        library_ids: Array.from(selected),
-      },
-    )
-    const { composed, duplicates, needs_brand_choice } = r.data
-    const n = composed.length
-    const d = duplicates.length
-    const parts: string[] = []
-    if (n > 0) {
-      parts.push(`Added ${n} practice${n === 1 ? '' : 's'}`)
-      if (groupType !== 'INDEPENDENT' && n >= 2) {
-        parts.push(`(${groupType} group)`)
-      }
-    }
-    if (d > 0) {
-      parts.push(`${d} duplicate${d === 1 ? '' : 's'} skipped`)
-    }
-    setToast({
-      kind: n > 0 ? 'success' : 'error',
-      message: parts.join(' · ') || 'Nothing added',
-    })
-    clearSel()
-    if (needs_brand_choice && needs_brand_choice.length > 0) {
-      setBrandChoices(needs_brand_choice)
-    }
-    await refreshComposedState(cropId, pestId, timeline)
-  }
-
-  async function compose(groupType: GroupType) {
-    if (selected.size === 0 || !cropId || !pestId || composing) return
-    setComposing(true)
-    try {
-      await doCompose(groupType)
-    } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: { code?: string; message?: string; active_sp_id?: string } } } }
-      const detail = e.response?.data?.detail
-      // 422 advisory_is_active: advisory is Published. Show a blocking
-      // banner that lets the SE explicitly "Start new version" (which
-      // calls clone-to-draft then retries the same compose).
-      if (detail?.code === 'advisory_is_active' && detail.active_sp_id) {
-        setActiveBlock({
-          active_sp_id: detail.active_sp_id,
-          pending_group_type: groupType,
-        })
-      } else {
-        setToast({
-          kind: 'error',
-          message: detail?.message || 'Compose failed. Try again.',
-        })
-      }
-    } finally {
-      setComposing(false)
-    }
-  }
-
-  async function handleStartNewVersion() {
-    if (!activeBlock) return
-    setComposing(true)
-    try {
-      await api.post(
-        `/client/${clientId}/sp-recommendations/${activeBlock.active_sp_id}/clone-to-draft`,
-        {},
-      )
-      const group = activeBlock.pending_group_type
-      setActiveBlock(null)
-      await doCompose(group)
-    } catch {
-      setToast({
-        kind: 'error',
-        message: 'Could not start a new version.',
-      })
-    } finally {
-      setComposing(false)
-    }
-  }
-
-  // Add is enabled when all prerequisites are set: picks + crop +
-  // pest + timeline. Works on BOTH Pest-level and Crop-level views —
-  // user call 2026-12-08. Crop-level picks compose under the
-  // currently-selected pest from the dropdown; the molecule's
-  // "approved-for" pest stays as an audit annotation on the row
-  // (amber chip) so the SE is aware they're extending the claim.
-  const addEnabled = selected.size > 0 && !!cropId && !!pestId
-    && !!timeline && !composing
-
   return (
     <div className="space-y-5">
-      {/* Chemistry sub-tabs (currently just Insecticides, structure grows) */}
       {chemistryClasses.length > 1 && (
         <div className="flex gap-1 border-b border-slate-100">
           {chemistryClasses.map(cc => (
@@ -1479,7 +634,6 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
         </div>
       )}
 
-      {/* Crop + pest pickers */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex items-end gap-3 flex-wrap">
           <label className="block flex-1 max-w-sm">
@@ -1514,30 +668,8 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
               </select>
             </label>
           )}
-          {/* Timeline — choose BEFORE adding. Same canonical bands as
-              Phase 2-3 Advisory Library. Default is "0 to 5 days"
-              (first contact after farmer detects the problem).
-              Prominent position + styling because it's a required
-              decision per user call 2026-12-07 — Add buttons stay
-              disabled until a timeline is set, same as pest/crop. */}
-          {cropId && (
-            <label className="block max-w-xs">
-              <span className="text-xs font-medium text-emerald-700">
-                Timeline <span className="text-rose-500">*</span>
-              </span>
-              <select
-                value={timeline}
-                onChange={e => setTimeline(e.target.value)}
-                className="mt-1 w-full border-2 border-emerald-500 rounded-lg px-3 py-2 text-sm bg-emerald-50 font-medium">
-                {TIMELINE_OPTIONS.map(t => (
-                  <option key={t} value={t}>{t} after detection</option>
-                ))}
-              </select>
-            </label>
-          )}
         </div>
 
-        {/* View toggle */}
         {cropId && (
           <div className="flex items-center gap-4 text-xs">
             <span className="text-slate-500">View:</span>
@@ -1567,150 +699,6 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
         )}
       </div>
 
-      {/* Sticky selection bar (3-way Add; Phase C will wire compose).
-          Shows the Timeline context so SE can double-check what band
-          the picks will land under before clicking Add. */}
-      {selected.size > 0 && (
-        <div className="sticky top-2 z-10 bg-emerald-600 text-white rounded-xl px-4 py-2.5 flex items-center justify-between shadow">
-          <div className="text-sm flex items-baseline gap-3">
-            <span>
-              <span className="font-semibold">{selected.size}</span>
-              {' '}molecule{selected.size === 1 ? '' : 's'} selected
-            </span>
-            <span className="text-xs text-emerald-100">
-              → Timeline: <strong className="text-white">{timeline} after detection</strong>
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={clearSel}
-              className="text-xs text-emerald-100 hover:text-white underline mr-2">
-              Clear
-            </button>
-            {/* OR/AND quick-compose retired 2026-12-11 (user call) —
-                SE builds Relations after compose via the SpRec's or
-                Timeline's own `+ Add Relation` modal, which supports
-                chained/complex expressions beyond OR/AND. Keeps one
-                mental model for grouping across CCA/CHA/QA. */}
-            <button
-              onClick={() => compose('INDEPENDENT')}
-              disabled={!addEnabled}
-              title={
-                !pestId
-                  ? 'Pick a pest from the dropdown above to compose under'
-                  : 'Add each molecule to the CHA SpRecommendation for this pest'
-              }
-              className={`text-xs font-medium px-3 py-1.5 rounded ${
-                addEnabled
-                  ? 'bg-white text-emerald-700 hover:bg-emerald-50'
-                  : 'bg-white/40 text-white/70 cursor-not-allowed'
-              }`}>
-              Add to SpRec
-            </button>
-            <button
-              onClick={() => { if (cropId) setShowCcaDest(true) }}
-              disabled={!cropId || selected.size === 0 || composing}
-              title={
-                !cropId
-                  ? 'Pick a crop first'
-                  : 'Add each molecule as a standalone Practice on a CCA Package Timeline'
-              }
-              className={`text-xs font-medium px-3 py-1.5 rounded ${
-                cropId && selected.size > 0 && !composing
-                  ? 'bg-white text-emerald-700 hover:bg-emerald-50'
-                  : 'bg-white/40 text-white/70 cursor-not-allowed'
-              }`}>
-              Add to CCA Timeline
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Brand-choice modal (Phase 5 Chunk D) — shown when compose
-          returns multi-match brand candidates for one or more
-          practices. SE picks one per row. */}
-      {brandChoices.length > 0 && (
-        <BrandChoiceModal
-          clientId={clientId}
-          items={brandChoices}
-          onDone={() => setBrandChoices([])}
-          onCancel={() => setBrandChoices([])}
-        />
-      )}
-
-      {/* LC → CCA Timeline destination picker (2026-12-11).
-          Reuses the Package Library's DestinationPickerModal with URL
-          + payload-key overrides. On success, surfaces the composed /
-          duplicate counts as a toast then clears the selection. */}
-      {showCcaDest && cropId && (
-        <DestinationPickerModal
-          clientId={clientId}
-          cropId={cropId}
-          practiceIds={Array.from(selected)}
-          title="Add to CCA Timeline"
-          composeUrl={(pkgId, tlId) =>
-            `/client/${clientId}/packages/${pkgId}/timelines/${tlId}/label-claim/compose`
-          }
-          payloadKey="library_ids"
-          onClose={() => setShowCcaDest(false)}
-          onDone={(r) => {
-            setShowCcaDest(false)
-            clearSel()
-            setToast({
-              kind: 'success',
-              message: r.duplicates > 0
-                ? `${r.composed} molecule${r.composed === 1 ? '' : 's'} added to the Timeline · ${r.duplicates} already there`
-                : `${r.composed} molecule${r.composed === 1 ? '' : 's'} added to the Timeline`,
-            })
-          }}
-          onError={(msg) => setToast({ kind: 'error', message: msg })}
-        />
-      )}
-
-      {/* Advisory-is-Active block — persistent banner with an explicit
-          "Start new version" button. Does NOT auto-dismiss: the SE has
-          to take action or cancel. */}
-      {activeBlock && (
-        <div className="rounded-lg px-4 py-3 bg-rose-50 border border-rose-200 text-rose-900 text-sm">
-          <div className="font-medium mb-1">This advisory is Active.</div>
-          <div className="text-xs text-rose-800 mb-2">
-            To add more practices, start a new version. The current practices will be copied; you can then edit on top.
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleStartNewVersion}
-              disabled={composing}
-              className="text-xs bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 text-white font-medium px-3 py-1 rounded-md">
-              {composing ? 'Starting…' : 'Start new version'}
-            </button>
-            <button
-              onClick={() => setActiveBlock(null)}
-              disabled={composing}
-              className="text-xs text-rose-700 hover:text-rose-900 underline">
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Toast (auto-dismiss after 6s). Shown below the sticky bar so
-          SE sees the result without having to scroll. */}
-      {toast && (
-        <div className={`rounded-lg px-4 py-2 text-sm flex items-center justify-between ${
-          toast.kind === 'success'
-            ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
-            : 'bg-rose-50 border border-rose-200 text-rose-900'
-        }`}>
-          <span>{toast.message}</span>
-          <button
-            onClick={() => setToast(null)}
-            className="text-xs text-current/70 hover:text-current underline ml-4">
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Rows */}
       {loading && (
         <p className="text-center py-12 text-slate-400 text-sm">Loading molecules…</p>
       )}
@@ -1728,20 +716,13 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
               r.formulation_type,
               r.application_method,
             )
-            const composedEntry = composedByKey.get(k)
-            const relBadge = composedEntry?.relation_id
-              ? relationBadges.get(composedEntry.relation_id)
-              : null
+            const inAdvisory = composedDedupKeys.has(k)
             return (
               <LabelClaimRowCard
                 key={r.id}
                 row={r}
-                selected={selected.has(r.id)}
                 showPestChip={viewMode === 'by-crop'}
-                addedBadge={!!composedEntry}
-                sourceChip={composedEntry?.source || null}
-                relationBadge={relBadge || null}
-                onToggle={() => toggleRow(r.id)}
+                inAdvisory={inAdvisory}
               />
             )
           })}
@@ -1753,15 +734,11 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
 
 
 function LabelClaimRowCard({
-  row, selected, showPestChip, addedBadge, sourceChip, relationBadge, onToggle,
+  row, showPestChip, inAdvisory,
 }: {
   row: LabelClaimRow
-  selected: boolean
   showPestChip: boolean
-  addedBadge: boolean
-  sourceChip: string | null
-  relationBadge: { letter: string; type: string; color: string } | null
-  onToggle: () => void
+  inAdvisory: boolean
 }) {
   const parts: string[] = []
   if (row.ai_concentration) parts.push(`a.i. ${row.ai_concentration}%`)
@@ -1769,25 +746,8 @@ function LabelClaimRowCard({
   const dose = row.formulation_dosage && row.formulation_dosage_unit
     ? `${row.formulation_dosage} ${row.formulation_dosage_unit}`
     : null
-  // Added rows: pre-ticked, disabled-looking checkbox + emerald bg
-  // tint so SE sees them as "already in your recommendation" without
-  // re-reading the badge.
-  const effectiveSelected = addedBadge || selected
   return (
-    <label className={`flex gap-3 px-4 py-3 cursor-pointer transition-colors ${
-      addedBadge
-        ? 'bg-emerald-50/50'
-        : selected
-          ? 'bg-emerald-50'
-          : 'hover:bg-slate-50'
-    }`}>
-      <input
-        type="checkbox"
-        checked={effectiveSelected}
-        onChange={onToggle}
-        disabled={addedBadge}
-        className="mt-1 h-4 w-4 accent-emerald-600 disabled:accent-slate-400"
-      />
+    <div className={`px-4 py-3 ${inAdvisory ? 'bg-emerald-50/50' : ''}`}>
       <div className="flex-1 min-w-0">
         <div className="flex items-baseline gap-2 flex-wrap">
           <span className="font-medium text-slate-900 text-sm">
@@ -1796,27 +756,10 @@ function LabelClaimRowCard({
           {parts.length > 0 && (
             <span className="text-xs text-slate-500">{parts.join(' · ')}</span>
           )}
-          {addedBadge && (
-            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold">
-              ✓ Added
-            </span>
-          )}
-          {addedBadge && sourceChip === 'ADVISORY_LIBRARY' && (
-            <span className="text-[10px] bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded"
-              title="Added via SA Advisory Library picker">
-              via Advisory
-            </span>
-          )}
-          {addedBadge && sourceChip === 'LABEL_CLAIM' && (
-            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded"
-              title="Added via CIBRC Label Claim picker">
-              via Label Claim
-            </span>
-          )}
-          {addedBadge && relationBadge && (
-            <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${relationBadge.color}`}
-              title={`In ${relationBadge.type} group ${relationBadge.letter}`}>
-              {relationBadge.type}·{relationBadge.letter}
+          {inAdvisory && (
+            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold"
+              title="This molecule is already in your advisory for this crop.">
+              ✓ in advisory
             </span>
           )}
           {showPestChip && row.pest_name_raw && (
@@ -1842,7 +785,7 @@ function LabelClaimRowCard({
           <div className="text-xs text-slate-500 italic mt-1">{row.dosage_note}</div>
         )}
       </div>
-    </label>
+    </div>
   )
 }
 
@@ -2213,132 +1156,6 @@ function BrandImageCell({ row, busy, onUpload, onRemove }: {
         onChange={handleFileChange}
         disabled={busy}
       />
-    </div>
-  )
-}
-
-
-// ─── Phase 5 Chunk D — Brand-choice modal ───────────────────────────────
-//
-// Shown when a compose response carries non-empty `needs_brand_choice`.
-// One row per practice needing resolution; SE radio-picks one brand
-// per row; Confirm commits via /brand-list/resolve-choices in a
-// single request. Cancel leaves the practices brand-less (SE can
-// resolve later — Phase 2 inline-resolve chip on the SpRec view).
-
-function BrandChoiceModal({
-  clientId, items, onDone, onCancel,
-}: {
-  clientId: string
-  items: BrandChoiceItem[]
-  onDone: () => void
-  onCancel: () => void
-}) {
-  const [picks, setPicks] = useState<Record<string, string>>(() => {
-    // First option pre-selected per the Phase 1 plan — SE can change.
-    const seed: Record<string, string> = {}
-    for (const item of items) {
-      if (item.options[0]) seed[item.practice_id] = item.options[0].brand_cosh_id
-    }
-    return seed
-  })
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  async function handleConfirm() {
-    setBusy(true)
-    setError(null)
-    try {
-      const choices = Object.entries(picks).map(([practice_id, brand_cosh_id]) => ({
-        practice_id, brand_cosh_id,
-      }))
-      await api.post(
-        `/client/${clientId}/brand-list/resolve-choices`,
-        { choices },
-      )
-      onDone()
-    } catch (err: unknown) {
-      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-      setError(
-        typeof detail === 'string'
-          ? detail
-          : (detail && typeof detail === 'object' && 'message' in detail)
-            ? String((detail as { message: unknown }).message)
-            : 'Could not save brand picks.'
-      )
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div
-      className="fixed inset-0 bg-slate-900/50 z-50 flex items-end md:items-center justify-center p-4"
-      onClick={busy ? undefined : onCancel}>
-      <div
-        className="bg-white rounded-xl max-w-2xl w-full max-h-[85vh] overflow-y-auto"
-        onClick={e => e.stopPropagation()}>
-        <div className="sticky top-0 bg-white px-5 py-3 border-b border-slate-200">
-          <h3 className="text-base font-semibold text-slate-900">
-            Pick brands for {items.length} practice{items.length === 1 ? '' : 's'}
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            More than one Own Brand matches each of these. Pick one per row — it will be attached and locked on the practice.
-          </p>
-        </div>
-        <div className="p-5 space-y-4">
-          {items.map(item => (
-            <div key={item.practice_id} className="border border-slate-200 rounded-lg p-3">
-              <div className="text-sm font-medium text-slate-900">
-                {item.common_name || 'Practice'}
-              </div>
-              <div className="text-xs text-slate-500 mt-0.5">
-                {item.ai_concentration ? `${item.ai_concentration}%` : null}
-                {item.formulation_type ? ` · ${item.formulation_type}` : ''}
-                {item.problem_name ? ` · ${item.problem_name}` : ''}
-                {item.timeline ? ` · ${item.timeline}` : ''}
-              </div>
-              <div className="mt-2 space-y-1">
-                {item.options.map(opt => (
-                  <label
-                    key={opt.brand_cosh_id}
-                    className="flex items-center gap-2 text-sm py-1 px-2 rounded hover:bg-slate-50 cursor-pointer">
-                    <input
-                      type="radio"
-                      name={`brand-${item.practice_id}`}
-                      value={opt.brand_cosh_id}
-                      checked={picks[item.practice_id] === opt.brand_cosh_id}
-                      onChange={() => setPicks(p => ({ ...p, [item.practice_id]: opt.brand_cosh_id }))}
-                      className="shrink-0"
-                    />
-                    <span className="font-medium text-slate-800">{opt.brand_name}</span>
-                    <span className="text-slate-500 text-xs">· {opt.manufacturer_name || '—'}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-          ))}
-          {error && (
-            <div className="bg-rose-50 border border-rose-200 rounded-md px-3 py-2 text-sm text-rose-800">
-              {error}
-            </div>
-          )}
-        </div>
-        <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3 flex items-center justify-end gap-3">
-          <button
-            onClick={onCancel}
-            disabled={busy}
-            className="text-sm text-slate-600 hover:text-slate-900 underline disabled:text-slate-400">
-            Cancel (leave brand-less)
-          </button>
-          <button
-            onClick={handleConfirm}
-            disabled={busy}
-            className="text-sm bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white font-medium px-4 py-1.5 rounded-md">
-            {busy ? 'Saving…' : `Confirm · ${Object.keys(picks).length} brand${Object.keys(picks).length === 1 ? '' : 's'}`}
-          </button>
-        </div>
-      </div>
     </div>
   )
 }
@@ -2958,10 +1775,7 @@ function PackageLibraryBrowser({ clientId }: { clientId: string }) {
   const [cropId, setCropId] = useState('')
   const [payload, setPayload] = useState<PLPayload | null>(null)
   const [loading, setLoading] = useState(false)
-  const [selected, setSelected] = useState<Set<string>>(new Set())
   const [openCats, setOpenCats] = useState<Set<string>>(new Set())
-  const [showDest, setShowDest] = useState(false)
-  const [toast, setToast] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
 
   useEffect(() => {
     api.get<PLCrop[]>(`/client/${clientId}/package-library/crops`)
@@ -2972,7 +1786,6 @@ function PackageLibraryBrowser({ clientId }: { clientId: string }) {
   useEffect(() => {
     if (!cropId) { setPayload(null); return }
     setLoading(true)
-    setSelected(new Set())
     setOpenCats(new Set())
     api.get<PLPayload>(`/client/${clientId}/package-library/${cropId}`)
       .then(r => setPayload(r.data))
@@ -2986,57 +1799,15 @@ function PackageLibraryBrowser({ clientId }: { clientId: string }) {
       return next
     })
   }
-  function togglePractice(id: string) {
-    setSelected(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id); else next.add(id)
-      return next
-    })
-  }
 
-  // Count all practices in the tree (for the empty-state message).
   function countPractices(cats: PLCategory[]): number {
     return cats.reduce(
       (a, c) => a + c.practices.length + countPractices(c.children), 0,
     )
   }
 
-  async function handleInsertDone(result: { composed: number; duplicates: number }) {
-    setShowDest(false)
-    setSelected(new Set())
-    setToast({
-      kind: 'success',
-      message: result.duplicates > 0
-        ? `${result.composed} inserted · ${result.duplicates} already existed on the timeline`
-        : `${result.composed} practice${result.composed === 1 ? '' : 's'} inserted`,
-    })
-    setTimeout(() => setToast(null), 5000)
-  }
-
   return (
     <div className="space-y-4">
-      {/* Sticky selection bar */}
-      {selected.size > 0 && (
-        <div className="sticky top-0 z-40 -mt-6 pt-6 pb-3 bg-slate-50/90 backdrop-blur border-b border-slate-200">
-          <div className="max-w-6xl mx-auto flex items-center justify-between">
-            <span className="text-sm text-slate-700 font-medium">
-              {selected.size} practice{selected.size === 1 ? '' : 's'} selected
-            </span>
-            <div className="flex items-center gap-3">
-              <button onClick={() => setSelected(new Set())}
-                className="text-xs text-slate-600 hover:text-slate-900 underline">
-                Clear
-              </button>
-              <button onClick={() => setShowDest(true)}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-4 py-1.5 rounded-lg">
-                Add to timeline →
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Crop picker */}
       <div className="bg-white border border-slate-200 rounded-xl p-5">
         <div className="flex items-end gap-3 flex-wrap">
           <div>
@@ -3075,44 +1846,21 @@ function PackageLibraryBrowser({ clientId }: { clientId: string }) {
               key={cat.id} cat={cat} depth={1}
               openCats={openCats}
               onToggleCat={toggleCat}
-              selected={selected}
-              onTogglePractice={togglePractice}
             />
           ))}
         </div>
-      )}
-
-      {toast && (
-        <div className={`fixed bottom-6 right-6 px-4 py-2 rounded-lg shadow-lg text-sm z-50 ${
-          toast.kind === 'success' ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
-        }`}>
-          {toast.message}
-        </div>
-      )}
-
-      {showDest && (
-        <DestinationPickerModal
-          clientId={clientId}
-          cropId={cropId}
-          practiceIds={Array.from(selected)}
-          onClose={() => setShowDest(false)}
-          onDone={handleInsertDone}
-          onError={(msg) => setToast({ kind: 'error', message: msg })}
-        />
       )}
     </div>
   )
 }
 
 function PLCategoryBlock({
-  cat, depth, openCats, onToggleCat, selected, onTogglePractice,
+  cat, depth, openCats, onToggleCat,
 }: {
   cat: PLCategory
   depth: number
   openCats: Set<string>
   onToggleCat: (id: string) => void
-  selected: Set<string>
-  onTogglePractice: (id: string) => void
 }) {
   const isOpen = openCats.has(cat.id) || depth === 1  // top-level open by default
   const hasChildren = cat.children.length > 0
@@ -3138,32 +1886,25 @@ function PLCategoryBlock({
               {cat.practices
                 .sort((a, b) => a.display_order - b.display_order)
                 .map(p => (
-                  <label key={p.id}
-                    className="flex items-start gap-3 px-4 py-2 hover:bg-slate-50 cursor-pointer">
-                    <input type="checkbox"
-                      checked={selected.has(p.id)}
-                      onChange={() => onTogglePractice(p.id)}
-                      className="mt-0.5" />
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs font-medium text-slate-900">
-                        {p.common_name_of_input || p.general_information || '(blank)'}
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
-                        <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0}</span>
-                        <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
-                        {p.ai_concentration && (
-                          <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
-                        )}
-                        {p.dosage_qty && (
-                          <span>Dose: {p.dosage_qty}{p.dosage_unit ? ` ${p.dosage_unit}` : ''}</span>
-                        )}
-                        {p.application_method && (<span>Method: {p.application_method}</span>)}
-                      </div>
-                      {p.instructions && (
-                        <div className="text-[11px] text-slate-400 mt-0.5 italic">{p.instructions}</div>
-                      )}
+                  <div key={p.id} className="px-4 py-2 hover:bg-slate-50">
+                    <div className="text-xs font-medium text-slate-900">
+                      {p.common_name_of_input || p.general_information || '(blank)'}
                     </div>
-                  </label>
+                    <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
+                      <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0}</span>
+                      <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
+                      {p.ai_concentration && (
+                        <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
+                      )}
+                      {p.dosage_qty && (
+                        <span>Dose: {p.dosage_qty}{p.dosage_unit ? ` ${p.dosage_unit}` : ''}</span>
+                      )}
+                      {p.application_method && (<span>Method: {p.application_method}</span>)}
+                    </div>
+                    {p.instructions && (
+                      <div className="text-[11px] text-slate-400 mt-0.5 italic">{p.instructions}</div>
+                    )}
+                  </div>
                 ))}
             </div>
           )}
@@ -3173,7 +1914,6 @@ function PLCategoryBlock({
                 <PLCategoryBlock
                   key={c.id} cat={c} depth={depth + 1}
                   openCats={openCats} onToggleCat={onToggleCat}
-                  selected={selected} onTogglePractice={onTogglePractice}
                 />
               ))}
             </div>
@@ -3184,138 +1924,3 @@ function PLCategoryBlock({
   )
 }
 
-interface PLDestPackage { id: string; name: string; crop_cosh_id: string; status: string }
-interface PLDestTimeline { id: string; name: string; display_order: number }
-
-function DestinationPickerModal({
-  clientId, cropId, practiceIds, onClose, onDone, onError,
-  composeUrl = (pkgId: string, tlId: string) =>
-    `/client/${clientId}/packages/${pkgId}/timelines/${tlId}/package-library/compose`,
-  payloadKey = 'library_practice_ids',
-  title = 'Add to Timeline',
-}: {
-  clientId: string
-  cropId: string
-  practiceIds: string[]
-  onClose: () => void
-  onDone: (r: { composed: number; duplicates: number }) => void
-  onError: (msg: string) => void
-  /** Build the POST URL given (packageId, timelineId). Package Library
-   *  uses the default; LC → CCA (2026-12-11) overrides to its own
-   *  endpoint. */
-  composeUrl?: (packageId: string, timelineId: string) => string
-  /** Body key for the id array. Package Library uses
-   *  `library_practice_ids`; LC uses `library_ids`. */
-  payloadKey?: 'library_practice_ids' | 'library_ids'
-  /** Modal title override. */
-  title?: string
-}) {
-  const [packages, setPackages] = useState<PLDestPackage[]>([])
-  const [packageId, setPackageId] = useState('')
-  const [timelines, setTimelines] = useState<PLDestTimeline[]>([])
-  const [timelineId, setTimelineId] = useState('')
-  const [loadingPkg, setLoadingPkg] = useState(true)
-  const [loadingTl, setLoadingTl] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
-
-  // Fetch packages scoped to this client; narrow to the browsing crop.
-  useEffect(() => {
-    api.get<PLDestPackage[]>(`/client/${clientId}/packages`)
-      .then(r => setPackages(r.data.filter(p => p.crop_cosh_id === cropId)))
-      .finally(() => setLoadingPkg(false))
-  }, [clientId, cropId])
-
-  // Load timelines when a package is picked.
-  useEffect(() => {
-    if (!packageId) { setTimelines([]); setTimelineId(''); return }
-    setLoadingTl(true)
-    api.get<PLDestTimeline[]>(`/client/${clientId}/packages/${packageId}/timelines`)
-      .then(r => {
-        setTimelines(r.data)
-        if (r.data.length === 1) setTimelineId(r.data[0].id)
-      })
-      .finally(() => setLoadingTl(false))
-  }, [clientId, packageId])
-
-  async function insert() {
-    if (!packageId || !timelineId) return
-    setSubmitting(true)
-    try {
-      const { data } = await api.post<{ composed: unknown[]; duplicates: unknown[] }>(
-        composeUrl(packageId, timelineId),
-        { [payloadKey]: practiceIds },
-      )
-      onDone({ composed: data.composed.length, duplicates: data.duplicates.length })
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } }
-      onError(err.response?.data?.detail || 'Insert failed')
-    } finally { setSubmitting(false) }
-  }
-
-  return (
-    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
-      onClick={() => !submitting && onClose()}>
-      <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6"
-        onClick={e => e.stopPropagation()}>
-        <h2 className="text-lg font-semibold mb-1">{title}</h2>
-        <p className="text-xs text-slate-500 mb-4">
-          {practiceIds.length} practice{practiceIds.length === 1 ? '' : 's'} will be inserted into the chosen Timeline.
-        </p>
-        <div className="space-y-3">
-          <div>
-            <label className="text-xs font-medium text-slate-600 block mb-1">Package</label>
-            {loadingPkg ? (
-              <p className="text-xs text-slate-500">Loading packages…</p>
-            ) : packages.length === 0 ? (
-              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
-                No packages exist for this crop in this client. Create a package first.
-              </p>
-            ) : (
-              <select value={packageId}
-                onChange={e => setPackageId(e.target.value)}
-                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                <option value="">— Pick a package —</option>
-                {packages.map(p => (
-                  <option key={p.id} value={p.id}>{p.name} ({p.status})</option>
-                ))}
-              </select>
-            )}
-          </div>
-          {packageId && (
-            <div>
-              <label className="text-xs font-medium text-slate-600 block mb-1">Timeline</label>
-              {loadingTl ? (
-                <p className="text-xs text-slate-500">Loading timelines…</p>
-              ) : timelines.length === 0 ? (
-                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
-                  No timelines in this package. Create one first.
-                </p>
-              ) : (
-                <select value={timelineId}
-                  onChange={e => setTimelineId(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                  <option value="">— Pick a timeline —</option>
-                  {timelines
-                    .sort((a, b) => a.display_order - b.display_order)
-                    .map(t => (
-                      <option key={t.id} value={t.id}>{t.name}</option>
-                    ))}
-                </select>
-              )}
-            </div>
-          )}
-        </div>
-        <div className="flex justify-end gap-2 mt-5">
-          <button onClick={onClose} disabled={submitting}
-            className="text-sm text-slate-600 px-4 py-2 rounded-lg hover:bg-slate-100 disabled:opacity-50">
-            Cancel
-          </button>
-          <button onClick={insert} disabled={submitting || !packageId || !timelineId}
-            className="bg-emerald-600 text-white text-sm font-medium px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-50">
-            {submitting ? 'Inserting…' : 'Insert'}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
