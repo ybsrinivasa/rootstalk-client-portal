@@ -6,9 +6,7 @@ import api from '@/lib/api'
 import { extractErrorMessage } from '@/lib/errors'
 import { canPublishAdvisory, getClient, getUser } from '@/lib/auth'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
-import {
-  AddFromPackageLibraryModal, AddFromLabelClaimModal,
-} from '@/components/advisory-authoring/InTimelineLibraryModals'
+import { AddFromLabelClaimModal } from '@/components/advisory-authoring/InTimelineLibraryModals'
 import { RelationsSection } from '@/components/advisory-authoring/RelationsSection'
 import { CQsSection } from '@/components/advisory-authoring/CQsSection'
 import { useReadOnlyGuard } from '@/components/advisory-authoring/ReadOnlyGuard'
@@ -206,12 +204,11 @@ export default function SpDetailPage() {
   // component the SA-portal + CA-CCA + CA-PG editors use. mode
   // flips by editingPractice.
   const [showAddPractice, setShowAddPractice] = useState<string | null>(null)
-  // 2026-12-11 — "+ Add Practice" 3-option menu state + compact in-
-  // Timeline library modals (mirror of CCA Package page).
+  // 2026-12-11 — "+ Add Practice" 2-option menu (Manual + Label
+  // Claim). Package Library omitted on CHA by design: CHA is problem-
+  // scoped, Package Library is crop-scoped CCA content.
   const [addMenuFor, setAddMenuFor] = useState<string | null>(null)
-  const [showPkgLibFor, setShowPkgLibFor] = useState<string | null>(null)
   const [showLcFor, setShowLcFor] = useState<string | null>(null)
-  const [hasPkgLibForCrop, setHasPkgLibForCrop] = useState<boolean | null>(null)
   const [hasLcForCrop, setHasLcForCrop] = useState<boolean | null>(null)
   // Relations mirror — feeds CQsSection. Same pattern as N1.
   const [relationsByTimeline, setRelationsByTimeline] = useState<Record<string, unknown[]>>({})
@@ -397,14 +394,10 @@ export default function SpDetailPage() {
   useEffect(() => { loadFriendlyNames() }, [sp, clientId])
 
   // 2026-12-11 — content-presence probe for the "+ Add Practice" menu
-  // on each Timeline. See CCA Package page for the pattern rationale
-  // (show-but-disable with tooltip over hide-when-empty).
+  // on each Timeline. Show-but-disable with tooltip over hide-when-empty.
   useEffect(() => {
     if (!clientId || !sp?.crop_cosh_id) return
     const crop = sp.crop_cosh_id
-    api.get<{ cosh_id: string }[]>(`/client/${clientId}/package-library/crops`)
-      .then(r => setHasPkgLibForCrop(r.data.some(c => c.cosh_id === crop)))
-      .catch(() => setHasPkgLibForCrop(false))
     api.get<{ cosh_id: string }[]>(
       `/client/${clientId}/advisory-library/label-claim/crops`,
       { params: { chemistry_class: 'INSECTICIDE' } },
@@ -1033,13 +1026,12 @@ export default function SpDetailPage() {
                         )
                       })
                     )}
-                    {/* "+ Add Practice" menu (2026-12-11) — three
-                        routes: Add Manually (existing Cosh-cascade
-                        modal), Add from Package Library (compact
-                        modal), Add from Label Claim (compact modal).
-                        Library options show-but-disable with tooltip
-                        when nothing exists for this crop. Mirror of
-                        CCA Package page. */}
+                    {/* "+ Add Practice" menu (2026-12-11) — two
+                        routes: Add Manually (Cosh-cascade form) + Add
+                        from Label Claim (compact modal). Package
+                        Library intentionally omitted on CHA: CHA is
+                        problem-scoped, Package Library is crop-scoped
+                        CCA content. */}
                     <div className="relative inline-block mt-2">
                       <button onClick={() => setAddMenuFor(addMenuFor === tl.id ? null : tl.id)}
                         className="text-xs font-medium text-slate-600 hover:text-slate-900">
@@ -1055,18 +1047,6 @@ export default function SpDetailPage() {
                               className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 border-b border-slate-100">
                               <div className="font-medium text-slate-900">Add Manually</div>
                               <div className="text-[11px] text-slate-500 mt-0.5">Full Cosh-cascade form</div>
-                            </button>
-                            <button
-                              onClick={() => { setAddMenuFor(null); if (hasPkgLibForCrop) setShowPkgLibFor(tl.id) }}
-                              disabled={!hasPkgLibForCrop}
-                              title={hasPkgLibForCrop === false
-                                ? `No Package Library practices for ${cropName || 'this crop'} yet`
-                                : undefined}
-                              className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 border-b border-slate-100 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white">
-                              <div className="font-medium text-slate-900">Add from Package Library</div>
-                              <div className="text-[11px] text-slate-500 mt-0.5">
-                                SA+CM-curated practices for this crop
-                              </div>
                             </button>
                             <button
                               onClick={() => { setAddMenuFor(null); if (hasLcForCrop) setShowLcFor(tl.id) }}
@@ -1286,28 +1266,8 @@ export default function SpDetailPage() {
         </div>
       )}
 
-      {/* In-Timeline library pickers (2026-12-11) — compact modals
-          launched from the "+ Add Practice" menu. Mirror of CCA
-          Package page; see InTimelineLibraryModals.tsx. */}
-      {showPkgLibFor && sp && sp.crop_cosh_id && clientId && (
-        <AddFromPackageLibraryModal
-          clientId={clientId}
-          cropId={sp.crop_cosh_id}
-          cropName={cropName || 'this crop'}
-          timelineName={timelines.find(t => t.id === showPkgLibFor)?.name || ''}
-          composeUrl={`/client/${clientId}/sp-recommendations/${recId}/timelines/${showPkgLibFor}/package-library/compose`}
-          onInserted={async (r) => {
-            await loadPractices(showPkgLibFor)
-            setShowPkgLibFor(null)
-            if (r.duplicates > 0) {
-              alert(`${r.composed} practice${r.composed === 1 ? '' : 's'} added · ${r.duplicates} skipped as duplicates.`)
-            } else if (r.composed > 0) {
-              alert(`${r.composed} practice${r.composed === 1 ? '' : 's'} added.`)
-            }
-          }}
-          onClose={() => setShowPkgLibFor(null)}
-        />
-      )}
+      {/* In-Timeline Label Claim picker (2026-12-11). Package Library
+          omitted on CHA by design (problem-scoped vs crop-scoped). */}
       {showLcFor && sp && sp.crop_cosh_id && clientId && (
         <AddFromLabelClaimModal
           clientId={clientId}
