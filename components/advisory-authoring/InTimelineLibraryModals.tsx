@@ -1,0 +1,412 @@
+'use client'
+
+/**
+ * In-Timeline library picker modals (2026-12-11).
+ *
+ * Both modals launch from the "+ Add Practice" menu on a CCA Package
+ * Timeline. They give the SE a compact, in-context picker scoped to
+ * the Package's crop + destination Timeline — no page navigation, no
+ * destination picker (destination is already known).
+ *
+ *   AddFromPackageLibraryModal — browses sa_package_crop_practice
+ *     filtered by crop_cosh_id and ACTIVE status (via the CP picker
+ *     endpoint which already filters to ACTIVE). Nested category
+ *     accordion; batch-select; Insert.
+ *
+ *   AddFromLabelClaimModal — browses cibrc_label_claim_practice
+ *     filtered by crop + chemistry class + optional pest. Flat list
+ *     of molecule rows; batch-select; Insert.
+ *
+ * Both call the same composer endpoints the destination-picker flow
+ * in /advisory-library uses — same backend, different launch point.
+ */
+import { useEffect, useMemo, useState } from 'react'
+import api from '@/lib/api'
+
+// ─── Shared types ───────────────────────────────────────────────────────
+
+interface PLPractice {
+  id: string
+  display_order: number
+  l0: string | null
+  l1: string | null
+  l2: string | null
+  common_name_of_input: string | null
+  ai_concentration: string | null
+  formulation_type: string | null
+  dosage_qty: string | null
+  dosage_unit: string | null
+  application_method: string | null
+  general_information: string | null
+  instructions: string | null
+}
+interface PLCategory {
+  id: string
+  name: string
+  display_order: number
+  practices: PLPractice[]
+  children: PLCategory[]
+}
+interface PLPayload {
+  crop: { cosh_id: string; name_en: string }
+  categories: PLCategory[]
+}
+
+interface LcRow {
+  id: string
+  common_name_of_input: string | null
+  ai_concentration: string | null
+  formulation_type: string | null
+  formulation_dosage: string | null
+  formulation_dosage_unit: string | null
+  application_method: string | null
+  pest_name_raw: string | null
+}
+interface PestRef { cosh_id: string; name_en: string; full_name_en: string }
+
+
+// ─── Package Library compact modal ───────────────────────────────────
+
+export function AddFromPackageLibraryModal({
+  clientId, cropId, cropName, packageId, timelineId, timelineName,
+  onInserted, onClose,
+}: {
+  clientId: string
+  cropId: string
+  cropName: string
+  packageId: string
+  timelineId: string
+  timelineName: string
+  onInserted: (count: { composed: number; duplicates: number }) => void
+  onClose: () => void
+}) {
+  const [payload, setPayload] = useState<PLPayload | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [openCats, setOpenCats] = useState<Set<string>>(new Set())
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    api.get<PLPayload>(`/client/${clientId}/package-library/${cropId}`)
+      .then(r => setPayload(r.data))
+      .catch(() => setPayload({ crop: { cosh_id: cropId, name_en: cropName }, categories: [] }))
+      .finally(() => setLoading(false))
+  }, [clientId, cropId, cropName])
+
+  function countPractices(cats: PLCategory[]): number {
+    return cats.reduce((a, c) => a + c.practices.length + countPractices(c.children), 0)
+  }
+  function toggleCat(id: string) {
+    setOpenCats(p => {
+      const n = new Set(p)
+      if (n.has(id)) n.delete(id); else n.add(id)
+      return n
+    })
+  }
+  function togglePractice(id: string) {
+    setSelected(p => {
+      const n = new Set(p)
+      if (n.has(id)) n.delete(id); else n.add(id)
+      return n
+    })
+  }
+
+  async function insert() {
+    if (selected.size === 0) return
+    setSubmitting(true); setError('')
+    try {
+      const { data } = await api.post<{ composed: unknown[]; duplicates: unknown[] }>(
+        `/client/${clientId}/packages/${packageId}/timelines/${timelineId}/package-library/compose`,
+        { library_practice_ids: Array.from(selected) },
+      )
+      onInserted({ composed: data.composed.length, duplicates: data.duplicates.length })
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } } }
+      setError(err.response?.data?.detail || 'Insert failed')
+    } finally { setSubmitting(false) }
+  }
+
+  const totalPractices = payload ? countPractices(payload.categories) : 0
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
+      onClick={() => !submitting && onClose()}>
+      <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[85vh] flex flex-col"
+        onClick={e => e.stopPropagation()}>
+        <div className="px-5 py-3 border-b border-slate-200">
+          <h2 className="text-base font-semibold text-slate-900">
+            Add from Package Library
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {cropName} · {timelineName}
+          </p>
+        </div>
+        <div className="flex-1 overflow-y-auto p-5">
+          {loading && <p className="text-sm text-slate-500">Loading…</p>}
+          {!loading && totalPractices === 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-6 text-center">
+              <p className="text-sm text-amber-900">
+                No published Package Library practices for {cropName} yet.
+              </p>
+            </div>
+          )}
+          {!loading && totalPractices > 0 && payload && (
+            <div className="space-y-2">
+              {payload.categories.map(cat => (
+                <CategoryBlock key={cat.id} cat={cat} depth={1}
+                  openCats={openCats} onToggleCat={toggleCat}
+                  selected={selected} onTogglePractice={togglePractice} />
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between">
+          <div className="text-xs text-slate-600">
+            {selected.size > 0
+              ? <>{selected.size} selected</>
+              : <span className="text-slate-400">Pick one or more practices</span>}
+            {error && <span className="ml-3 text-red-600">{error}</span>}
+          </div>
+          <div className="flex gap-2">
+            <button onClick={onClose} disabled={submitting}
+              className="text-sm text-slate-600 px-4 py-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-50">
+              Cancel
+            </button>
+            <button onClick={insert} disabled={submitting || selected.size === 0}
+              className="bg-emerald-600 text-white text-sm font-medium px-4 py-1.5 rounded-lg hover:bg-emerald-700 disabled:opacity-50">
+              {submitting ? 'Inserting…' : `Insert ${selected.size}`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function CategoryBlock({
+  cat, depth, openCats, onToggleCat, selected, onTogglePractice,
+}: {
+  cat: PLCategory
+  depth: number
+  openCats: Set<string>
+  onToggleCat: (id: string) => void
+  selected: Set<string>
+  onTogglePractice: (id: string) => void
+}) {
+  const isOpen = openCats.has(cat.id) || depth === 1
+  const hasChildren = cat.children.length > 0
+  const indent = (depth - 1) * 12
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg overflow-hidden"
+      style={{ marginLeft: `${indent}px` }}>
+      <button onClick={() => onToggleCat(cat.id)}
+        className="w-full px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center text-left hover:bg-slate-100">
+        <span className="text-slate-400 mr-2 text-xs">{isOpen ? '▾' : '▸'}</span>
+        <span className="text-xs font-semibold text-slate-800">{cat.name}</span>
+        <span className="ml-2 text-[11px] text-slate-500">
+          {cat.practices.length} direct{hasChildren && `, ${cat.children.length} sub`}
+        </span>
+      </button>
+      {isOpen && (
+        <>
+          {cat.practices.length > 0 && (
+            <div className="divide-y divide-slate-100">
+              {cat.practices.sort((a, b) => a.display_order - b.display_order).map(p => (
+                <label key={p.id}
+                  className="flex items-start gap-2 px-3 py-1.5 hover:bg-slate-50 cursor-pointer">
+                  <input type="checkbox" checked={selected.has(p.id)}
+                    onChange={() => onTogglePractice(p.id)} className="mt-0.5" />
+                  <div className="flex-1 min-w-0 text-xs">
+                    <div className="font-medium text-slate-900">
+                      {p.common_name_of_input || p.general_information || '(blank)'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
+                      <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
+                      {p.ai_concentration && (
+                        <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
+                      )}
+                      {p.dosage_qty && (
+                        <span>Dose: {p.dosage_qty}{p.dosage_unit ? ` ${p.dosage_unit}` : ''}</span>
+                      )}
+                    </div>
+                  </div>
+                </label>
+              ))}
+            </div>
+          )}
+          {hasChildren && (
+            <div className="p-1.5 space-y-1.5 bg-slate-50/30">
+              {cat.children.map(c => (
+                <CategoryBlock key={c.id} cat={c} depth={depth + 1}
+                  openCats={openCats} onToggleCat={onToggleCat}
+                  selected={selected} onTogglePractice={onTogglePractice} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+
+// ─── Label Claim compact modal ───────────────────────────────────────
+
+export function AddFromLabelClaimModal({
+  clientId, cropId, cropName, packageId, timelineId, timelineName,
+  onInserted, onClose,
+}: {
+  clientId: string
+  cropId: string
+  cropName: string
+  packageId: string
+  timelineId: string
+  timelineName: string
+  onInserted: (count: { composed: number; duplicates: number }) => void
+  onClose: () => void
+}) {
+  const [rows, setRows] = useState<LcRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const [pests, setPests] = useState<PestRef[]>([])
+  const [pestId, setPestId] = useState<string>('')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    api.get<PestRef[]>(`/client/${clientId}/advisory-library/label-claim/pests`, {
+      params: { crop_cosh_id: cropId, chemistry_class: 'INSECTICIDE' },
+    }).then(r => setPests(r.data)).catch(() => setPests([]))
+  }, [clientId, cropId])
+
+  useEffect(() => {
+    setLoading(true)
+    const url = pestId
+      ? `/client/${clientId}/advisory-library/label-claim/by-pest`
+      : `/client/${clientId}/advisory-library/label-claim/by-crop`
+    const params: Record<string, string> = {
+      crop_cosh_id: cropId, chemistry_class: 'INSECTICIDE',
+    }
+    if (pestId) params.pest_cosh_id = pestId
+    api.get<LcRow[]>(url, { params })
+      .then(r => setRows(r.data))
+      .catch(() => setRows([]))
+      .finally(() => setLoading(false))
+  }, [clientId, cropId, pestId])
+
+  function toggle(id: string) {
+    setSelected(p => {
+      const n = new Set(p)
+      if (n.has(id)) n.delete(id); else n.add(id)
+      return n
+    })
+  }
+
+  async function insert() {
+    if (selected.size === 0) return
+    setSubmitting(true); setError('')
+    try {
+      const { data } = await api.post<{ composed: unknown[]; duplicates: unknown[] }>(
+        `/client/${clientId}/packages/${packageId}/timelines/${timelineId}/label-claim/compose`,
+        { library_ids: Array.from(selected) },
+      )
+      onInserted({ composed: data.composed.length, duplicates: data.duplicates.length })
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } } }
+      setError(err.response?.data?.detail || 'Insert failed')
+    } finally { setSubmitting(false) }
+  }
+
+  const uniqueMolecules = useMemo(() => new Set(rows.map(r => r.common_name_of_input || '')).size, [rows])
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
+      onClick={() => !submitting && onClose()}>
+      <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[85vh] flex flex-col"
+        onClick={e => e.stopPropagation()}>
+        <div className="px-5 py-3 border-b border-slate-200">
+          <h2 className="text-base font-semibold text-slate-900">
+            Add from Label Claim (Insecticides)
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {cropName} · {timelineName}
+          </p>
+        </div>
+        <div className="px-5 py-2.5 border-b border-slate-100 bg-slate-50 flex items-center gap-2">
+          <label className="text-xs text-slate-600">Filter by pest:</label>
+          <select value={pestId}
+            onChange={e => { setPestId(e.target.value); setSelected(new Set()) }}
+            className="text-xs border border-slate-300 rounded px-2 py-1 bg-white">
+            <option value="">All pests — show every molecule approved on this crop</option>
+            {pests.map(p => (
+              <option key={p.cosh_id} value={p.cosh_id}>{p.name_en}</option>
+            ))}
+          </select>
+          <span className="ml-auto text-[11px] text-slate-500">
+            {rows.length} row{rows.length === 1 ? '' : 's'} · {uniqueMolecules} molecule{uniqueMolecules === 1 ? '' : 's'}
+          </span>
+        </div>
+        <div className="flex-1 overflow-y-auto">
+          {loading && <p className="text-sm text-slate-500 p-5">Loading…</p>}
+          {!loading && rows.length === 0 && (
+            <div className="p-5">
+              <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-6 text-center">
+                <p className="text-sm text-amber-900">
+                  No CIBRC Label Claim rows for {cropName}
+                  {pestId && ' with this pest filter'}.
+                </p>
+              </div>
+            </div>
+          )}
+          {!loading && rows.length > 0 && (
+            <div className="divide-y divide-slate-100">
+              {rows.map(r => (
+                <label key={r.id}
+                  className="flex items-start gap-2 px-5 py-2 hover:bg-slate-50 cursor-pointer">
+                  <input type="checkbox" checked={selected.has(r.id)}
+                    onChange={() => toggle(r.id)} className="mt-0.5" />
+                  <div className="flex-1 min-w-0 text-xs">
+                    <div className="font-medium text-slate-900">
+                      {r.common_name_of_input || '(unknown)'}
+                      {r.ai_concentration && (
+                        <span className="ml-2 text-slate-600 font-normal">
+                          {r.ai_concentration}{r.formulation_type ? ` ${r.formulation_type}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
+                      {r.formulation_dosage && (
+                        <span>Dose: {r.formulation_dosage}{r.formulation_dosage_unit ? ` ${r.formulation_dosage_unit}` : ''}</span>
+                      )}
+                      {r.application_method && (<span>Method: {r.application_method}</span>)}
+                      {!pestId && r.pest_name_raw && (<span className="italic text-slate-400">approved for {r.pest_name_raw}</span>)}
+                    </div>
+                  </div>
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between">
+          <div className="text-xs text-slate-600">
+            {selected.size > 0
+              ? <>{selected.size} selected</>
+              : <span className="text-slate-400">Pick one or more molecules</span>}
+            {error && <span className="ml-3 text-red-600">{error}</span>}
+          </div>
+          <div className="flex gap-2">
+            <button onClick={onClose} disabled={submitting}
+              className="text-sm text-slate-600 px-4 py-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-50">
+              Cancel
+            </button>
+            <button onClick={insert} disabled={submitting || selected.size === 0}
+              className="bg-emerald-600 text-white text-sm font-medium px-4 py-1.5 rounded-lg hover:bg-emerald-700 disabled:opacity-50">
+              {submitting ? 'Inserting…' : `Insert ${selected.size}`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
