@@ -269,7 +269,7 @@ export default function AdvisoryLibraryPage() {
           {source === 'advisory'
             ? 'SA-curated practices per problem. Pick a crop, tick the practices you want, then Add to recommendation.'
             : source === 'label-claim'
-              ? 'CIBRC-approved molecules per pest + crop. Pick a crop + pest, tick molecules, then Add as OR / AND / Independent.'
+              ? 'CIBRC-approved molecules per crop (+ optional pest filter). Pick a crop, tick molecules, then add to a CHA SpRec or a CCA Package Timeline. Build groupings via the +Add Relation modal post-compose.'
               : source === 'brand-list'
                 ? 'Brands sourced from Cosh for the Manufacturers linked to this Client. Picks here auto-attach to matching Input practices on compose.'
                 : 'SA+CM-curated practices per crop + category. Tick practices, then pick a destination Package + Timeline to insert them.'}
@@ -1223,6 +1223,8 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
   } | null>(null)
   const [composedState, setComposedState] = useState<ComposedStateResponse | null>(null)
   const [brandChoices, setBrandChoices] = useState<BrandChoiceItem[]>([])
+  // 2026-12-11 — LC → CCA Timeline destination picker.
+  const [showCcaDest, setShowCcaDest] = useState(false)
   const [activeBlock, setActiveBlock] = useState<{
     active_sp_id: string
     pending_group_type: GroupType
@@ -1585,50 +1587,40 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
               className="text-xs text-emerald-100 hover:text-white underline mr-2">
               Clear
             </button>
+            {/* OR/AND quick-compose retired 2026-12-11 (user call) —
+                SE builds Relations after compose via the SpRec's or
+                Timeline's own `+ Add Relation` modal, which supports
+                chained/complex expressions beyond OR/AND. Keeps one
+                mental model for grouping across CCA/CHA/QA. */}
             <button
               onClick={() => compose('INDEPENDENT')}
               disabled={!addEnabled}
               title={
                 !pestId
                   ? 'Pick a pest from the dropdown above to compose under'
-                  : 'Add each molecule as its own standalone practice'
+                  : 'Add each molecule to the CHA SpRecommendation for this pest'
               }
               className={`text-xs font-medium px-3 py-1.5 rounded ${
                 addEnabled
                   ? 'bg-white text-emerald-700 hover:bg-emerald-50'
                   : 'bg-white/40 text-white/70 cursor-not-allowed'
               }`}>
-              Add as Independent
+              Add to SpRec
             </button>
             <button
-              onClick={() => compose('OR')}
-              disabled={!addEnabled || selected.size < 2}
+              onClick={() => { if (cropId) setShowCcaDest(true) }}
+              disabled={!cropId || selected.size === 0 || composing}
               title={
-                selected.size < 2
-                  ? 'Pick at least 2 molecules to form an OR group'
-                  : 'Farmer picks ONE from the group'
+                !cropId
+                  ? 'Pick a crop first'
+                  : 'Add each molecule as a standalone Practice on a CCA Package Timeline'
               }
               className={`text-xs font-medium px-3 py-1.5 rounded ${
-                addEnabled && selected.size >= 2
+                cropId && selected.size > 0 && !composing
                   ? 'bg-white text-emerald-700 hover:bg-emerald-50'
                   : 'bg-white/40 text-white/70 cursor-not-allowed'
               }`}>
-              Add as OR group
-            </button>
-            <button
-              onClick={() => compose('AND')}
-              disabled={!addEnabled || selected.size < 2}
-              title={
-                selected.size < 2
-                  ? 'Pick at least 2 molecules to form an AND bundle'
-                  : 'Farmer applies ALL together (tank mix)'
-              }
-              className={`text-xs font-medium px-3 py-1.5 rounded ${
-                addEnabled && selected.size >= 2
-                  ? 'bg-white text-emerald-700 hover:bg-emerald-50'
-                  : 'bg-white/40 text-white/70 cursor-not-allowed'
-              }`}>
-              Add as AND group
+              Add to CCA Timeline
             </button>
           </div>
         </div>
@@ -1643,6 +1635,35 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
           items={brandChoices}
           onDone={() => setBrandChoices([])}
           onCancel={() => setBrandChoices([])}
+        />
+      )}
+
+      {/* LC → CCA Timeline destination picker (2026-12-11).
+          Reuses the Package Library's DestinationPickerModal with URL
+          + payload-key overrides. On success, surfaces the composed /
+          duplicate counts as a toast then clears the selection. */}
+      {showCcaDest && cropId && (
+        <DestinationPickerModal
+          clientId={clientId}
+          cropId={cropId}
+          practiceIds={Array.from(selected)}
+          title="Add to CCA Timeline"
+          composeUrl={(pkgId, tlId) =>
+            `/client/${clientId}/packages/${pkgId}/timelines/${tlId}/label-claim/compose`
+          }
+          payloadKey="library_ids"
+          onClose={() => setShowCcaDest(false)}
+          onDone={(r) => {
+            setShowCcaDest(false)
+            clearSel()
+            setToast({
+              kind: 'success',
+              message: r.duplicates > 0
+                ? `${r.composed} molecule${r.composed === 1 ? '' : 's'} added to the Timeline · ${r.duplicates} already there`
+                : `${r.composed} molecule${r.composed === 1 ? '' : 's'} added to the Timeline`,
+            })
+          }}
+          onError={(msg) => setToast({ kind: 'error', message: msg })}
         />
       )}
 
@@ -3168,6 +3189,10 @@ interface PLDestTimeline { id: string; name: string; display_order: number }
 
 function DestinationPickerModal({
   clientId, cropId, practiceIds, onClose, onDone, onError,
+  composeUrl = (pkgId: string, tlId: string) =>
+    `/client/${clientId}/packages/${pkgId}/timelines/${tlId}/package-library/compose`,
+  payloadKey = 'library_practice_ids',
+  title = 'Add to Timeline',
 }: {
   clientId: string
   cropId: string
@@ -3175,6 +3200,15 @@ function DestinationPickerModal({
   onClose: () => void
   onDone: (r: { composed: number; duplicates: number }) => void
   onError: (msg: string) => void
+  /** Build the POST URL given (packageId, timelineId). Package Library
+   *  uses the default; LC → CCA (2026-12-11) overrides to its own
+   *  endpoint. */
+  composeUrl?: (packageId: string, timelineId: string) => string
+  /** Body key for the id array. Package Library uses
+   *  `library_practice_ids`; LC uses `library_ids`. */
+  payloadKey?: 'library_practice_ids' | 'library_ids'
+  /** Modal title override. */
+  title?: string
 }) {
   const [packages, setPackages] = useState<PLDestPackage[]>([])
   const [packageId, setPackageId] = useState('')
@@ -3208,8 +3242,8 @@ function DestinationPickerModal({
     setSubmitting(true)
     try {
       const { data } = await api.post<{ composed: unknown[]; duplicates: unknown[] }>(
-        `/client/${clientId}/packages/${packageId}/timelines/${timelineId}/package-library/compose`,
-        { library_practice_ids: practiceIds },
+        composeUrl(packageId, timelineId),
+        { [payloadKey]: practiceIds },
       )
       onDone({ composed: data.composed.length, duplicates: data.duplicates.length })
     } catch (e: unknown) {
@@ -3223,7 +3257,7 @@ function DestinationPickerModal({
       onClick={() => !submitting && onClose()}>
       <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6"
         onClick={e => e.stopPropagation()}>
-        <h2 className="text-lg font-semibold mb-1">Add to Timeline</h2>
+        <h2 className="text-lg font-semibold mb-1">{title}</h2>
         <p className="text-xs text-slate-500 mb-4">
           {practiceIds.length} practice{practiceIds.length === 1 ? '' : 's'} will be inserted into the chosen Timeline.
         </p>
