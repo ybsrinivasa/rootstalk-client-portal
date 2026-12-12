@@ -17,10 +17,11 @@ interface IndicatorCtx {
   // this dedup_key under this problem.
   lookupComposed: (problemName: string, dkey: string) =>
     { source: string | null; sp_status: string | null } | null
-  // Label Claim chip keyed by library row id. Library browse has no
-  // pest context so only CROP / CROP_GROUP tiers fire (PEST tier
-  // needs SpRec-side pest_cosh_id). Absent entry = no chip.
-  chaChipFor: (practiceId: string) => 'CROP' | 'CROP_GROUP' | null
+  // Label Claim chip keyed by library row id. Advisory Library CHA
+  // rows carry a pest via `problem_name` text; the backend resolves
+  // it to pest_cosh_id by matching LC's pest_name_raw. So PEST tier
+  // can fire here, unlike Package Library which has no pest axis.
+  chaChipFor: (practiceId: string) => 'PEST' | 'CROP' | 'CROP_GROUP' | null
 }
 const IndicatorContext = createContext<IndicatorCtx>({
   lookupComposed: () => null,
@@ -183,12 +184,13 @@ export default function AdvisoryLibraryPage() {
       .finally(() => setLibLoading(false))
   }, [clientId, cropId])
 
-  // Label Claim chips on the CHA Library browse (only CROP /
-  // CROP_GROUP tiers — no pest context in library browse views).
-  const [chaChips, setChaChips] = useState<Record<string, 'CROP' | 'CROP_GROUP'>>({})
+  // Label Claim chips on the CHA Library browse — PEST tier fires
+  // when the row's problem_name maps to an LC pest_name_raw entry
+  // for the same crop (resolved server-side).
+  const [chaChips, setChaChips] = useState<Record<string, 'PEST' | 'CROP' | 'CROP_GROUP'>>({})
   useEffect(() => {
     if (!clientId || !cropId) { setChaChips({}); return }
-    api.get<{ chips: Record<string, 'CROP' | 'CROP_GROUP'> }>(
+    api.get<{ chips: Record<string, 'PEST' | 'CROP' | 'CROP_GROUP'> }>(
       `/client/${clientId}/advisory-library/${cropId}/label-claim-chips`,
     ).then(r => setChaChips(r.data.chips || {}))
       .catch(() => setChaChips({}))
@@ -440,9 +442,15 @@ function PracticeRow({ p, problemName }: {
             ✓ in advisory
           </span>
         )}
+        {chip === 'PEST' && (
+          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold"
+            title="CIBRC-approved for this crop + this pest.">
+            Pest Label Claim
+          </span>
+        )}
         {chip === 'CROP' && (
           <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-semibold"
-            title="CIBRC-approved for this crop (any pest).">
+            title="CIBRC-approved for this crop but for a different pest.">
             Crop Label Claim
           </span>
         )}
