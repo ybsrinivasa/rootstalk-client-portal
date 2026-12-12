@@ -94,9 +94,16 @@ interface LcRow {
   formulation_dosage: string | null
   formulation_dosage_unit: string | null
   application_method: string | null
+  crop_cosh_id: string | null
+  crop_name_raw: string | null
   pest_name_raw: string | null
 }
 interface PestRef { cosh_id: string; name_en: string; full_name_en: string }
+interface LCGroupResponse {
+  family: string | null
+  members: { cosh_id: string; name: string }[]
+  rows: LcRow[]
+}
 
 
 // ─── Package Library compact modal ───────────────────────────────────
@@ -311,6 +318,10 @@ export function AddFromLabelClaimModal({
   const [loading, setLoading] = useState(true)
   const [pests, setPests] = useState<PestRef[]>([])
   const [pestId, setPestId] = useState<string>('')
+  // 2026-12-12 — view-mode toggle. 'auto' = by-pest if pestId set,
+  // else by-crop (prior default). 'by-crop-group' = span the family.
+  const [viewMode, setViewMode] = useState<'auto' | 'by-crop-group'>('auto')
+  const [groupMeta, setGroupMeta] = useState<LCGroupResponse | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -329,18 +340,29 @@ export function AddFromLabelClaimModal({
 
   useEffect(() => {
     setLoading(true)
-    const url = pestId
-      ? `/client/${clientId}/advisory-library/label-claim/by-pest`
-      : `/client/${clientId}/advisory-library/label-claim/by-crop`
     const params: Record<string, string> = {
       crop_cosh_id: cropId, chemistry_class: 'INSECTICIDE',
     }
+    if (viewMode === 'by-crop-group') {
+      api.get<LCGroupResponse>(
+        `/client/${clientId}/advisory-library/label-claim/by-crop-group`,
+        { params },
+      )
+        .then(r => { setRows(r.data.rows); setGroupMeta(r.data) })
+        .catch(() => { setRows([]); setGroupMeta(null) })
+        .finally(() => setLoading(false))
+      return
+    }
+    setGroupMeta(null)
+    const url = pestId
+      ? `/client/${clientId}/advisory-library/label-claim/by-pest`
+      : `/client/${clientId}/advisory-library/label-claim/by-crop`
     if (pestId) params.pest_cosh_id = pestId
     api.get<LcRow[]>(url, { params })
       .then(r => setRows(r.data))
       .catch(() => setRows([]))
       .finally(() => setLoading(false))
-  }, [clientId, cropId, pestId])
+  }, [clientId, cropId, pestId, viewMode])
 
   function toggle(id: string) {
     setSelected(p => {
@@ -403,20 +425,43 @@ export function AddFromLabelClaimModal({
             {cropName} · {timelineName}
           </p>
         </div>
-        <div className="px-5 py-2.5 border-b border-slate-100 bg-slate-50 flex items-center gap-2">
+        <div className="px-5 py-2.5 border-b border-slate-100 bg-slate-50 flex items-center gap-2 flex-wrap">
           <label className="text-xs text-slate-600">Filter by pest:</label>
-          <select value={pestId}
+          <select value={pestId} disabled={viewMode === 'by-crop-group'}
             onChange={e => { setPestId(e.target.value); setSelected(new Set()) }}
-            className="text-xs border border-slate-300 rounded px-2 py-1 bg-white">
+            className="text-xs border border-slate-300 rounded px-2 py-1 bg-white disabled:bg-slate-100 disabled:text-slate-400">
             <option value="">All pests — show every molecule approved on this crop</option>
             {pests.map(p => (
               <option key={p.cosh_id} value={p.cosh_id}>{p.name_en}</option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={() => { setViewMode(viewMode === 'by-crop-group' ? 'auto' : 'by-crop-group'); setSelected(new Set()) }}
+            className={`text-[11px] px-2 py-1 rounded border ${
+              viewMode === 'by-crop-group'
+                ? 'bg-emerald-600 text-white border-emerald-600'
+                : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50'
+            }`}
+            title="Also show molecules approved for other crops in this one's group (cucurbits / crucifers / citrus / capsicum)">
+            {viewMode === 'by-crop-group' ? '✓ CropGroup' : '+ CropGroup'}
+          </button>
           <span className="ml-auto text-[11px] text-slate-500">
             {rows.length} row{rows.length === 1 ? '' : 's'} · {uniqueMolecules} molecule{uniqueMolecules === 1 ? '' : 's'}
           </span>
         </div>
+        {viewMode === 'by-crop-group' && groupMeta && (
+          <div className="px-5 py-1.5 text-[11px] text-slate-600 bg-emerald-50/50 border-b border-emerald-100">
+            {groupMeta.family ? (
+              <>
+                <span className="font-semibold capitalize">{groupMeta.family}</span>
+                {' '}family — spanning {groupMeta.members.map(m => m.name).join(', ')}.
+              </>
+            ) : (
+              <>No crop-group defined for {cropName}. Turn off CropGroup to go back.</>
+            )}
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto">
           {loading && <p className="text-sm text-slate-500 p-5">Loading…</p>}
           {!loading && rows.length === 0 && (
@@ -450,6 +495,12 @@ export function AddFromLabelClaimModal({
                         <span>Dose: {r.formulation_dosage}{r.formulation_dosage_unit ? ` ${r.formulation_dosage_unit}` : ''}</span>
                       )}
                       {r.application_method && (<span>Method: {r.application_method}</span>)}
+                      {viewMode === 'by-crop-group' && r.crop_name_raw && (
+                        <span className="px-1.5 py-0.5 bg-sky-100 text-sky-800 rounded"
+                          title="CIBRC-approved on this crop; picking extends the claim to your crop.">
+                          Crop: {r.crop_name_raw}
+                        </span>
+                      )}
                       {!pestId && r.pest_name_raw && (<span className="italic text-slate-400">approved for {r.pest_name_raw}</span>)}
                     </div>
                   </div>

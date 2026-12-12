@@ -478,7 +478,15 @@ function PracticeRow({ p, problemName }: {
 // own "+ Add Practice → Add from Label Claim" menu, not here.
 // ═══════════════════════════════════════════════════════════════════════
 
-type LCViewMode = 'by-pest' | 'by-crop'
+type LCViewMode = 'by-pest' | 'by-crop' | 'by-crop-group'
+
+// Response shape of /label-claim/by-crop-group — rows wrapped with
+// the family name + member list so the picker can label scope.
+interface LCGroupResponse {
+  family: string | null
+  members: { cosh_id: string; name: string }[]
+  rows: LabelClaimRow[]
+}
 
 
 // IPM sequence rank for an AL library Practice (string labels, not
@@ -598,17 +606,29 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
     setRows([])
   }, [clientId, cropId, chemistryClass])
 
+  const [groupMeta, setGroupMeta] = useState<LCGroupResponse | null>(null)
+
   useEffect(() => {
-    if (!cropId) { setRows([]); return }
+    if (!cropId) { setRows([]); setGroupMeta(null); return }
     if (viewMode === 'by-pest' && !pestId) { setRows([]); return }
     setLoading(true)
-    const url = viewMode === 'by-pest'
-      ? `/client/${clientId}/advisory-library/label-claim/by-pest`
-      : `/client/${clientId}/advisory-library/label-claim/by-crop`
     const params: Record<string, string> = {
       crop_cosh_id: cropId,
       chemistry_class: chemistryClass,
     }
+    if (viewMode === 'by-crop-group') {
+      api.get<LCGroupResponse>(
+        `/client/${clientId}/advisory-library/label-claim/by-crop-group`,
+        { params },
+      )
+        .then(r => { setRows(r.data.rows); setGroupMeta(r.data) })
+        .finally(() => setLoading(false))
+      return
+    }
+    setGroupMeta(null)
+    const url = viewMode === 'by-pest'
+      ? `/client/${clientId}/advisory-library/label-claim/by-pest`
+      : `/client/${clientId}/advisory-library/label-claim/by-crop`
     if (viewMode === 'by-pest') params.pest_cosh_id = pestId
     api.get<LabelClaimRow[]>(url, { params })
       .then(r => setRows(r.data))
@@ -692,8 +712,35 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
               }`}>
               Crop-level (all molecules)
             </button>
+            <span className="text-slate-300">|</span>
+            <button
+              onClick={() => setViewMode('by-crop-group')}
+              className={`font-medium ${
+                viewMode === 'by-crop-group'
+                  ? 'text-emerald-700 underline'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+              title="Also show molecules approved for other crops in this one's group (cucurbits / crucifers / citrus / capsicum)">
+              CropGroup-level
+            </button>
             {rows.length > 0 && (
               <span className="text-slate-400 ml-auto">{rows.length} rows</span>
+            )}
+          </div>
+        )}
+        {viewMode === 'by-crop-group' && groupMeta && (
+          <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1.5">
+            {groupMeta.family ? (
+              <>
+                <span className="font-semibold capitalize">{groupMeta.family}</span>
+                {' '}family — showing molecules approved for any of{' '}
+                {groupMeta.members.map(m => m.name).join(', ')}.
+              </>
+            ) : (
+              <>
+                No crop-group defined for this crop. Add it in the server-side
+                _LC_CROP_FAMILIES dict if related crops should share coverage.
+              </>
             )}
           </div>
         )}
@@ -704,7 +751,9 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
       )}
       {!loading && cropId && (viewMode === 'by-pest' ? pestId : true) && rows.length === 0 && (
         <p className="text-center py-12 text-slate-400 text-sm">
-          No label-claim molecules for this selection.
+          {viewMode === 'by-crop-group' && groupMeta && groupMeta.family === null
+            ? 'This crop isn’t in any defined family. Pick a different view mode.'
+            : 'No label-claim molecules for this selection.'}
         </p>
       )}
       {!loading && rows.length > 0 && (
@@ -721,7 +770,8 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
               <LabelClaimRowCard
                 key={r.id}
                 row={r}
-                showPestChip={viewMode === 'by-crop'}
+                showPestChip={viewMode === 'by-crop' || viewMode === 'by-crop-group'}
+                showCropChip={viewMode === 'by-crop-group'}
                 inAdvisory={inAdvisory}
               />
             )
@@ -734,10 +784,11 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
 
 
 function LabelClaimRowCard({
-  row, showPestChip, inAdvisory,
+  row, showPestChip, showCropChip = false, inAdvisory,
 }: {
   row: LabelClaimRow
   showPestChip: boolean
+  showCropChip?: boolean
   inAdvisory: boolean
 }) {
   const parts: string[] = []
@@ -760,6 +811,12 @@ function LabelClaimRowCard({
             <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold"
               title="This molecule is already in your advisory for this crop.">
               ✓ in advisory
+            </span>
+          )}
+          {showCropChip && row.crop_name_raw && (
+            <span className="text-[10px] bg-sky-100 text-sky-800 px-1.5 py-0.5 rounded"
+              title="Row is CIBRC-approved for this crop in the family — SE picking extends the claim.">
+              Crop: {row.crop_name_raw}
             </span>
           )}
           {showPestChip && row.pest_name_raw && (
