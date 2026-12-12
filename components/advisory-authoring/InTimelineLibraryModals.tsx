@@ -678,12 +678,20 @@ export function AddFromAdvisoryLibraryModal({
   const [error, setError] = useState('')
   const [brandChoices, setBrandChoices] = useState<BrandChoiceItem[]>([])
   const [pendingCounts, setPendingCounts] = useState<{ composed: number; duplicates: number } | null>(null)
+  const [chips, setChips] = useState<Record<string, 'PEST' | 'CROP' | 'CROP_GROUP'>>({})
 
   useEffect(() => {
     api.get<AdvLibraryPayload>(`/client/${clientId}/advisory-library/${cropId}`)
       .then(r => setPayload(r.data))
       .catch(() => setPayload({ crop: { cosh_id: cropId, name_en: cropName }, problems: [] }))
       .finally(() => setLoading(false))
+    // Label Claim chips — PEST tier fires via server-side resolution
+    // of each library row's problem_name → pest_cosh_id against LC
+    // pest_name_raw. Parallel fetch so chips land as soon as ready.
+    api.get<{ chips: Record<string, 'PEST' | 'CROP' | 'CROP_GROUP'> }>(
+      `/client/${clientId}/advisory-library/${cropId}/label-claim-chips`,
+    ).then(r => setChips(r.data.chips || {}))
+      .catch(() => setChips({}))
   }, [clientId, cropId, cropName])
 
   // Problem-name matcher. Two shape mismatches to bridge:
@@ -826,6 +834,24 @@ export function AddFromAdvisoryLibraryModal({
                       <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0}</span>
                       {p.l1 && p.l2 && (
                         <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
+                      )}
+                      {chips[p.id] === 'PEST' && (
+                        <span className="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold"
+                          title="CIBRC-approved for this crop + this pest.">
+                          Pest Label Claim
+                        </span>
+                      )}
+                      {chips[p.id] === 'CROP' && (
+                        <span className="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-semibold"
+                          title="CIBRC-approved for this crop but for a different pest.">
+                          Crop Label Claim
+                        </span>
+                      )}
+                      {chips[p.id] === 'CROP_GROUP' && (
+                        <span className="bg-sky-100 text-sky-800 px-1.5 py-0.5 rounded font-semibold"
+                          title="CIBRC-approved for a related crop in the same family.">
+                          CropGroup Label Claim
+                        </span>
                       )}
                       {p.ai_concentration && (
                         <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
