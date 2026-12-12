@@ -515,9 +515,25 @@ export default function PackageDetailPage() {
     }
   }
 
+  const [labelClaimChips, setLabelClaimChips] = useState<Record<string, 'CROP' | 'CROP_GROUP'>>({})
+  const loadLabelClaimChips = async () => {
+    if (!clientId || !packageId) return
+    try {
+      const { data } = await api.get<{ chips: Record<string, 'CROP' | 'CROP_GROUP'> }>(
+        `/client/${clientId}/packages/${packageId}/label-claim-chips`,
+      )
+      setLabelClaimChips(data.chips || {})
+    } catch {
+      setLabelClaimChips({})
+    }
+  }
+
   const loadPractices = async (timelineId: string) => {
     const { data } = await api.get<Practice[]>(`/client/${clientId}/timelines/${timelineId}/practices`)
     setPracticeMap(m => ({ ...m, [timelineId]: data.sort((a, b) => a.display_order - b.display_order) }))
+    // Fire-and-forget: chip refresh is per-package (not per-timeline),
+    // so one call after any practice change refreshes all chips.
+    loadLabelClaimChips()
   }
 
   const loadLocations = async () => {
@@ -848,6 +864,7 @@ export default function PackageDetailPage() {
     loadLocationOptions()
     loadAuthors()
     loadAvailableSEs()
+    loadLabelClaimChips()
   }, [clientId, packageId])
 
   // 2026-12-11 — detect content presence for the "+ Add Practice" menu
@@ -1742,6 +1759,18 @@ export default function PackageDetailPage() {
                               <span className="text-sm text-slate-700 flex-1 min-w-0 truncate">
                                 {p.l2_type ? practiceShortLabel(p) : <span className="text-slate-400 italic">No sub-type</span>}
                               </span>
+                              {labelClaimChips[p.id] === 'CROP' && (
+                                <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-semibold"
+                                  title="CIBRC-approved for this crop (any pest).">
+                                  Crop Label Claim
+                                </span>
+                              )}
+                              {labelClaimChips[p.id] === 'CROP_GROUP' && (
+                                <span className="text-[10px] bg-sky-100 text-sky-800 px-2 py-0.5 rounded font-semibold"
+                                  title="CIBRC-approved for a related crop in the same family. SE's judgment extends the claim across the crop group.">
+                                  CropGroup Label Claim
+                                </span>
+                              )}
                               {p.is_special_input && <span className="text-xs bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full">special</span>}
                               {p.is_brand_locked && <span className="text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full" title="Locked brand">🔒 locked</span>}
                               <span className="text-[11px] text-slate-400">

@@ -164,9 +164,26 @@ export default function StandardResponseDetailPage() {
       )
       setPracticeMap(m => ({ ...m, [tlId]: data.sort((a, b) => a.display_order - b.display_order) }))
     } catch { /* leave existing entry alone */ }
+    loadLabelClaimChips()
+  }
+
+  // Label Claim relevance chips (CROP / CROP_GROUP — no PEST on SR
+  // since there's no pest axis). Crop-agnostic SRs come back empty.
+  const [labelClaimChips, setLabelClaimChips] = useState<Record<string, 'CROP' | 'CROP_GROUP'>>({})
+  const loadLabelClaimChips = async () => {
+    if (!clientId || !srId) return
+    try {
+      const { data } = await api.get<{ chips: Record<string, 'CROP' | 'CROP_GROUP'> }>(
+        `/client/${clientId}/standard-responses/${srId}/label-claim-chips`,
+      )
+      setLabelClaimChips(data.chips || {})
+    } catch {
+      setLabelClaimChips({})
+    }
   }
 
   useEffect(() => { load() }, [clientId, srId])
+  useEffect(() => { loadLabelClaimChips() }, [clientId, srId])
 
   // Resolve crop_cosh_id → friendly name. Runs after `load` has
   // populated `sr`. No-op for crop-agnostic responses.
@@ -446,6 +463,18 @@ export default function StandardResponseDetailPage() {
                             <span className="text-sm text-slate-700 flex-1 min-w-0 truncate">
                               {p.l2_type ? practiceShortLabel(p) : <span className="text-slate-400 italic">No sub-type</span>}
                             </span>
+                            {labelClaimChips[p.id] === 'CROP' && (
+                              <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-semibold"
+                                title="CIBRC-approved for this crop (any pest).">
+                                Crop Label Claim
+                              </span>
+                            )}
+                            {labelClaimChips[p.id] === 'CROP_GROUP' && (
+                              <span className="text-[10px] bg-sky-100 text-sky-800 px-2 py-0.5 rounded font-semibold"
+                                title="CIBRC-approved for a related crop in the same family. SE's judgment extends the claim across the crop group.">
+                                CropGroup Label Claim
+                              </span>
+                            )}
                             {p.is_special_input && <span className="text-xs bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full">special</span>}
                             {p.is_brand_locked && <span className="text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full" title="Locked brand">🔒 locked</span>}
                             {p.frequency_days != null && <span className="text-[10px] text-slate-500 px-1.5 py-0.5 bg-slate-50 rounded-full">every {p.frequency_days}d</span>}

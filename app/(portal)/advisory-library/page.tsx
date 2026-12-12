@@ -17,9 +17,14 @@ interface IndicatorCtx {
   // this dedup_key under this problem.
   lookupComposed: (problemName: string, dkey: string) =>
     { source: string | null; sp_status: string | null } | null
+  // Label Claim chip keyed by library row id. Library browse has no
+  // pest context so only CROP / CROP_GROUP tiers fire (PEST tier
+  // needs SpRec-side pest_cosh_id). Absent entry = no chip.
+  chaChipFor: (practiceId: string) => 'CROP' | 'CROP_GROUP' | null
 }
 const IndicatorContext = createContext<IndicatorCtx>({
   lookupComposed: () => null,
+  chaChipFor: () => null,
 })
 
 // Advisory Library (Phase 2 Slice 3, 2026-12-02)
@@ -178,6 +183,17 @@ export default function AdvisoryLibraryPage() {
       .finally(() => setLibLoading(false))
   }, [clientId, cropId])
 
+  // Label Claim chips on the CHA Library browse (only CROP /
+  // CROP_GROUP tiers — no pest context in library browse views).
+  const [chaChips, setChaChips] = useState<Record<string, 'CROP' | 'CROP_GROUP'>>({})
+  useEffect(() => {
+    if (!clientId || !cropId) { setChaChips({}); return }
+    api.get<{ chips: Record<string, 'CROP' | 'CROP_GROUP'> }>(
+      `/client/${clientId}/advisory-library/${cropId}/label-claim-chips`,
+    ).then(r => setChaChips(r.data.chips || {}))
+      .catch(() => setChaChips({}))
+  }, [clientId, cropId])
+
   function handleCropChange(nextId: string) {
     setCropId(nextId)
   }
@@ -318,7 +334,10 @@ export default function AdvisoryLibraryPage() {
       )}
 
       {library && !libLoading && library.problems.length > 0 && (
-        <IndicatorContext.Provider value={{ lookupComposed }}>
+        <IndicatorContext.Provider value={{
+          lookupComposed,
+          chaChipFor: (practiceId) => chaChips[practiceId] || null,
+        }}>
           <div className="space-y-3">
             {library.problems.map(p => (
               <ProblemCard
@@ -392,7 +411,7 @@ function PracticeRow({ p, problemName }: {
   p: LibraryPractice; problemName: string;
 }) {
   const isInfo = p.l0 === 'General Information'
-  const { lookupComposed } = useContext(IndicatorContext)
+  const { lookupComposed, chaChipFor } = useContext(IndicatorContext)
   // Problem-level quiet indicator (2026-12-11). No timing component —
   // if any Timeline for this problem already carries a Practice with
   // this dedup_key, we mark the row as "in advisory".
@@ -405,6 +424,7 @@ function PracticeRow({ p, problemName }: {
   )
   const composedEntry = lookupComposed(problemName, dk)
   const inAdvisory = !!composedEntry
+  const chip = chaChipFor(p.id)
   return (
     <div className={`border ${l0Tint(p.l0)} ${inAdvisory ? 'bg-emerald-50/60' : ''} rounded-md px-3 py-2`}>
       <div className="flex-1 min-w-0">
@@ -418,6 +438,18 @@ function PracticeRow({ p, problemName }: {
           <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-semibold"
             title="This practice is already in your advisory for this crop + problem.">
             ✓ in advisory
+          </span>
+        )}
+        {chip === 'CROP' && (
+          <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-semibold"
+            title="CIBRC-approved for this crop (any pest).">
+            Crop Label Claim
+          </span>
+        )}
+        {chip === 'CROP_GROUP' && (
+          <span className="text-[10px] bg-sky-100 text-sky-800 px-1.5 py-0.5 rounded font-semibold"
+            title="CIBRC-approved for a related crop in the same family.">
+            CropGroup Label Claim
           </span>
         )}
       </div>
@@ -1919,6 +1951,7 @@ function PackageLibraryBrowser({ clientId }: { clientId: string }) {
   const [payload, setPayload] = useState<PLPayload | null>(null)
   const [loading, setLoading] = useState(false)
   const [openCats, setOpenCats] = useState<Set<string>>(new Set())
+  const [chips, setChips] = useState<Record<string, 'CROP' | 'CROP_GROUP'>>({})
 
   useEffect(() => {
     api.get<PLCrop[]>(`/client/${clientId}/package-library/crops`)
@@ -1927,12 +1960,16 @@ function PackageLibraryBrowser({ clientId }: { clientId: string }) {
   }, [clientId])
 
   useEffect(() => {
-    if (!cropId) { setPayload(null); return }
+    if (!cropId) { setPayload(null); setChips({}); return }
     setLoading(true)
     setOpenCats(new Set())
     api.get<PLPayload>(`/client/${clientId}/package-library/${cropId}`)
       .then(r => setPayload(r.data))
       .finally(() => setLoading(false))
+    api.get<{ chips: Record<string, 'CROP' | 'CROP_GROUP'> }>(
+      `/client/${clientId}/package-library/${cropId}/label-claim-chips`,
+    ).then(r => setChips(r.data.chips || {}))
+      .catch(() => setChips({}))
   }, [clientId, cropId])
 
   function toggleCat(id: string) {
@@ -1989,6 +2026,7 @@ function PackageLibraryBrowser({ clientId }: { clientId: string }) {
               key={cat.id} cat={cat} depth={1}
               openCats={openCats}
               onToggleCat={toggleCat}
+              chips={chips}
             />
           ))}
         </div>
@@ -1998,12 +2036,13 @@ function PackageLibraryBrowser({ clientId }: { clientId: string }) {
 }
 
 function PLCategoryBlock({
-  cat, depth, openCats, onToggleCat,
+  cat, depth, openCats, onToggleCat, chips,
 }: {
   cat: PLCategory
   depth: number
   openCats: Set<string>
   onToggleCat: (id: string) => void
+  chips: Record<string, 'CROP' | 'CROP_GROUP'>
 }) {
   const isOpen = openCats.has(cat.id) || depth === 1  // top-level open by default
   const hasChildren = cat.children.length > 0
@@ -2036,6 +2075,18 @@ function PLCategoryBlock({
                     <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
                       <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0}</span>
                       <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
+                      {chips[p.id] === 'CROP' && (
+                        <span className="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-semibold"
+                          title="CIBRC-approved for this crop (any pest).">
+                          Crop Label Claim
+                        </span>
+                      )}
+                      {chips[p.id] === 'CROP_GROUP' && (
+                        <span className="bg-sky-100 text-sky-800 px-1.5 py-0.5 rounded font-semibold"
+                          title="CIBRC-approved for a related crop in the same family.">
+                          CropGroup Label Claim
+                        </span>
+                      )}
                       {p.ai_concentration && (
                         <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
                       )}
@@ -2060,6 +2111,7 @@ function PLCategoryBlock({
                 <PLCategoryBlock
                   key={c.id} cat={c} depth={depth + 1}
                   openCats={openCats} onToggleCat={onToggleCat}
+                  chips={chips}
                 />
               ))}
             </div>

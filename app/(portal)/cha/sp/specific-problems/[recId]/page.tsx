@@ -119,7 +119,7 @@ export default function SpDetailPage() {
   // Per-practice Label Claim relevance chip ("PEST" | "CROP").
   // Live-derived from CIBRC Label Claim library; omit → no chip.
   // User call 2026-12-08.
-  const [labelClaimChips, setLabelClaimChips] = useState<Record<string, 'PEST' | 'CROP'>>({})
+  const [labelClaimChips, setLabelClaimChips] = useState<Record<string, 'PEST' | 'CROP' | 'CROP_GROUP'>>({})
 
   // Per-practice brand-source chip (Phase 5 Chunk D + Phase 2 Chunks H/2b).
   // Lives alongside label-claim chips. Values:
@@ -915,6 +915,12 @@ export default function SpDetailPage() {
                                 <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-semibold"
                                   title="CIBRC-approved for this crop but for a different pest. SE's judgment extends the claim.">
                                   Crop Label Claim
+                                </span>
+                              )}
+                              {labelClaimChips[p.id] === 'CROP_GROUP' && (
+                                <span className="text-[10px] bg-sky-100 text-sky-800 px-2 py-0.5 rounded font-semibold"
+                                  title="CIBRC-approved for a related crop in the same family. SE's judgment extends the claim across the crop group.">
+                                  CropGroup Label Claim
                                 </span>
                               )}
                               {p.is_special_input && <span className="text-xs bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full">special</span>}
