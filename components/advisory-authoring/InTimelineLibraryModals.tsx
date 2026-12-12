@@ -425,7 +425,27 @@ export function AddFromLabelClaimModal({
     if (counts) onInserted(counts)
   }
 
-  const uniqueMolecules = useMemo(() => new Set(rows.map(r => r.common_name_of_input || '')).size, [rows])
+  // 2026-12-12 — client-side free-text filter over already-fetched
+  // rows. Case-insensitive substring match against molecule name,
+  // ai concentration, formulation, application method, pest name,
+  // crop name. Re-runs on every keystroke but rows are typically
+  // under a few hundred so it's instant.
+  const [searchQuery, setSearchQuery] = useState('')
+  const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return rows
+    return rows.filter(r => {
+      const hay = [
+        r.common_name_of_input, r.ai_concentration, r.formulation_type,
+        r.application_method, r.pest_name_raw, r.crop_name_raw,
+      ].filter(Boolean).join(' ').toLowerCase()
+      return hay.includes(q)
+    })
+  }, [rows, searchQuery])
+  const uniqueMolecules = useMemo(
+    () => new Set(filteredRows.map(r => r.common_name_of_input || '')).size,
+    [filteredRows],
+  )
 
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
@@ -461,8 +481,27 @@ export function AddFromLabelClaimModal({
             title="Also show molecules approved for other crops in this one's group (cucurbits / crucifers / citrus / capsicum)">
             {viewMode === 'by-crop-group' ? '✓ CropGroup' : '+ CropGroup'}
           </button>
+          <div className="relative">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              placeholder="Search molecule, pest, …"
+              className="text-xs border border-slate-300 rounded pl-6 pr-6 py-1 bg-white w-44"
+            />
+            <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 text-[11px]">🔍</span>
+            {searchQuery && (
+              <button type="button" onClick={() => setSearchQuery('')}
+                className="absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-[12px] leading-none px-1"
+                title="Clear search">
+                ×
+              </button>
+            )}
+          </div>
           <span className="ml-auto text-[11px] text-slate-500">
-            {rows.length} row{rows.length === 1 ? '' : 's'} · {uniqueMolecules} molecule{uniqueMolecules === 1 ? '' : 's'}
+            {searchQuery && filteredRows.length !== rows.length
+              ? <>{filteredRows.length} of {rows.length} rows · {uniqueMolecules} molecule{uniqueMolecules === 1 ? '' : 's'}</>
+              : <>{filteredRows.length} row{filteredRows.length === 1 ? '' : 's'} · {uniqueMolecules} molecule{uniqueMolecules === 1 ? '' : 's'}</>}
           </span>
         </div>
         {viewMode === 'by-crop-group' && groupMeta && (
@@ -489,9 +528,24 @@ export function AddFromLabelClaimModal({
               </div>
             </div>
           )}
-          {!loading && rows.length > 0 && (
+          {!loading && rows.length > 0 && filteredRows.length === 0 && (
+            <div className="p-5">
+              <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-6 text-center">
+                <p className="text-sm text-slate-700">
+                  No rows match <strong>&ldquo;{searchQuery}&rdquo;</strong>.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="mt-2 text-xs text-emerald-700 hover:underline">
+                  Clear search
+                </button>
+              </div>
+            </div>
+          )}
+          {!loading && filteredRows.length > 0 && (
             <div className="divide-y divide-slate-100">
-              {rows.map(r => (
+              {filteredRows.map(r => (
                 <label key={r.id}
                   className="flex items-start gap-2 px-5 py-2 hover:bg-slate-50 cursor-pointer">
                   <input type="checkbox" checked={selected.has(r.id)}
