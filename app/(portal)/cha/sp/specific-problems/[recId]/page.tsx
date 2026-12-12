@@ -1321,6 +1321,12 @@ export default function SpDetailPage() {
           clientId={clientId}
           cropId={sp.crop_cosh_id}
           cropName={cropName || 'this crop'}
+          // 2026-12-12 — pass the SpRec's pest so the modal auto-
+          // selects it in the pest-filter dropdown on mount. Silent
+          // no-op if the pest isn't in the CIBRC INSECTICIDE catalog
+          // for this crop (e.g. disease SpRecs) — modal falls back
+          // to the default "All pests" state.
+          pestCoshId={sp.specific_problem_cosh_id}
           timelineName={timelines.find(t => t.id === showLcFor)?.name || ''}
           composeUrl={`/client/${clientId}/sp-recommendations/${recId}/timelines/${showLcFor}/label-claim/compose`}
           onInserted={async (r) => {

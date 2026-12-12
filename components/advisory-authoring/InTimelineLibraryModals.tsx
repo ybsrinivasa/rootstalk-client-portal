@@ -301,7 +301,7 @@ function CategoryBlock({
 
 export function AddFromLabelClaimModal({
   clientId, cropId, cropName, timelineName, composeUrl,
-  onInserted, onClose,
+  pestCoshId, onInserted, onClose,
 }: {
   clientId: string
   cropId: string
@@ -311,6 +311,12 @@ export function AddFromLabelClaimModal({
   // surface — e.g. `/client/{cid}/pg-recommendations/{pgId}/timelines/
   // {tlId}/label-claim/compose`.
   composeUrl: string
+  // 2026-12-12 — SpRec passes its specific_problem_cosh_id here so
+  // the pest dropdown auto-selects the SpRec's pest on mount. Silent
+  // no-op when the pest isn't in the LC INSECTICIDE catalog for this
+  // crop (e.g. SpRec is for a disease rather than an insect pest).
+  // Other parent surfaces (CCA Package, QA SR) omit this prop.
+  pestCoshId?: string
   onInserted: (count: { composed: number; duplicates: number }) => void
   onClose: () => void
 }) {
@@ -335,8 +341,17 @@ export function AddFromLabelClaimModal({
   useEffect(() => {
     api.get<PestRef[]>(`/client/${clientId}/advisory-library/label-claim/pests`, {
       params: { crop_cosh_id: cropId, chemistry_class: 'INSECTICIDE' },
-    }).then(r => setPests(r.data)).catch(() => setPests([]))
-  }, [clientId, cropId])
+    }).then(r => {
+      setPests(r.data)
+      // 2026-12-12 — auto-select the SpRec's pest when provided AND
+      // actually present in the catalog. Silent no-op if the SpRec's
+      // pest isn't registered under this crop for INSECTICIDE (e.g.
+      // disease SpRecs). SE can still pick manually.
+      if (pestCoshId && r.data.some(p => p.cosh_id === pestCoshId)) {
+        setPestId(pestCoshId)
+      }
+    }).catch(() => setPests([]))
+  }, [clientId, cropId, pestCoshId])
 
   useEffect(() => {
     setLoading(true)
