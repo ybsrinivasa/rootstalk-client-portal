@@ -571,7 +571,10 @@ function dedupKey(
 
 function LabelClaimBrowser({ clientId }: { clientId: string }) {
   const [chemistryClasses, setChemistryClasses] = useState<ChemistryClassRef[]>([])
-  const [chemistryClass, setChemistryClass] = useState<string>('INSECTICIDE')
+  // 2026-12-13 — default to "ALL" so the library surfaces every
+  // chemistry's claims; SE narrows via the filter chips. Backend
+  // treats ALL as "no chemistry_class filter applied".
+  const [chemistryClass, setChemistryClass] = useState<string>('ALL')
   const [crops, setCrops] = useState<CropRef[]>([])
   const [cropId, setCropId] = useState<string>('')
   const [pests, setPests] = useState<PestRef[]>([])
@@ -678,15 +681,16 @@ function LabelClaimBrowser({ clientId }: { clientId: string }) {
   return (
     <div className="space-y-5">
       {chemistryClasses.length > 1 && (
-        <div className="flex gap-1 border-b border-slate-100">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-xs text-slate-500 mr-1">Chemistry:</span>
           {chemistryClasses.map(cc => (
             <button
               key={cc.value}
               onClick={() => setChemistryClass(cc.value)}
-              className={`px-3 py-1.5 text-xs font-medium border-b-2 -mb-px ${
+              className={`text-xs px-2.5 py-0.5 rounded-full border ${
                 chemistryClass === cc.value
-                  ? 'border-emerald-600 text-emerald-700'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
               }`}>
               {cc.label}
             </button>

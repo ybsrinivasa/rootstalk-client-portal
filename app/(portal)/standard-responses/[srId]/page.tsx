@@ -208,9 +208,11 @@ export default function StandardResponseDetailPage() {
     api.get<{ cosh_id: string }[]>(`/client/${clientId}/package-library/crops`)
       .then(r => setHasPkgLibForCrop(r.data.some(c => c.cosh_id === crop)))
       .catch(() => setHasPkgLibForCrop(false))
+    // Presence probe across ALL chemistries — the modal's own chemistry
+    // filter chips let the SE narrow after opening.
     api.get<{ cosh_id: string }[]>(
       `/client/${clientId}/advisory-library/label-claim/crops`,
-      { params: { chemistry_class: 'INSECTICIDE' } },
+      { params: { chemistry_class: 'ALL' } },
     )
       .then(r => setHasLcForCrop(r.data.some(c => c.cosh_id === crop)))
       .catch(() => setHasLcForCrop(false))

@@ -410,9 +410,12 @@ export default function SpDetailPage() {
     )
       .then(r => setHasChaLibForCrop(r.data.some(c => c.cosh_id === crop)))
       .catch(() => setHasChaLibForCrop(false))
+    // Presence probe across ALL chemistries — if the crop has ANY LC
+    // claim (insecticide OR fungicide OR future), the modal's own
+    // chemistry filter chips let the SE narrow.
     api.get<{ cosh_id: string }[]>(
       `/client/${clientId}/advisory-library/label-claim/crops`,
-      { params: { chemistry_class: 'INSECTICIDE' } },
+      { params: { chemistry_class: 'ALL' } },
     )
       .then(r => setHasLcForCrop(r.data.some(c => c.cosh_id === crop)))
       .catch(() => setHasLcForCrop(false))

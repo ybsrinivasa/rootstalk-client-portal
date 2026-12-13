@@ -331,6 +331,11 @@ export function AddFromLabelClaimModal({
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  // 2026-12-13 — chemistry filter chips (Option A). Default = "ALL" so
+  // the modal surfaces both insecticide + fungicide claims for the
+  // (crop, pest) context by default. User can narrow via chips.
+  const [chemistryClasses, setChemistryClasses] = useState<{ value: string; label: string }[]>([])
+  const [chemistryClass, setChemistryClass] = useState<string>('ALL')
   // Brand-choice step. After compose, if the backend returns a
   // non-empty needs_brand_choice, we stay mounted + render the brand
   // picker over this modal. User confirms/cancels → then we call
@@ -339,24 +344,32 @@ export function AddFromLabelClaimModal({
   const [pendingCounts, setPendingCounts] = useState<{ composed: number; duplicates: number } | null>(null)
 
   useEffect(() => {
+    api.get<{ value: string; label: string }[]>(
+      `/client/${clientId}/advisory-library/label-claim/chemistry-classes`,
+    ).then(r => setChemistryClasses(r.data))
+      .catch(() => setChemistryClasses([]))
+  }, [clientId])
+
+  useEffect(() => {
     api.get<PestRef[]>(`/client/${clientId}/advisory-library/label-claim/pests`, {
-      params: { crop_cosh_id: cropId, chemistry_class: 'INSECTICIDE' },
+      params: { crop_cosh_id: cropId, chemistry_class: chemistryClass },
     }).then(r => {
       setPests(r.data)
       // 2026-12-12 — auto-select the SpRec's pest when provided AND
       // actually present in the catalog. Silent no-op if the SpRec's
-      // pest isn't registered under this crop for INSECTICIDE (e.g.
-      // disease SpRecs). SE can still pick manually.
+      // pest isn't registered under this crop for the current
+      // chemistry filter (e.g. disease SpRecs with INSECTICIDE
+      // selected). SE can still switch chemistry + pick manually.
       if (pestCoshId && r.data.some(p => p.cosh_id === pestCoshId)) {
         setPestId(pestCoshId)
       }
     }).catch(() => setPests([]))
-  }, [clientId, cropId, pestCoshId])
+  }, [clientId, cropId, pestCoshId, chemistryClass])
 
   useEffect(() => {
     setLoading(true)
     const params: Record<string, string> = {
-      crop_cosh_id: cropId, chemistry_class: 'INSECTICIDE',
+      crop_cosh_id: cropId, chemistry_class: chemistryClass,
     }
     if (viewMode === 'by-crop-group') {
       api.get<LCGroupResponse>(
@@ -377,7 +390,7 @@ export function AddFromLabelClaimModal({
       .then(r => setRows(r.data))
       .catch(() => setRows([]))
       .finally(() => setLoading(false))
-  }, [clientId, cropId, pestId, viewMode])
+  }, [clientId, cropId, pestId, viewMode, chemistryClass])
 
   function toggle(id: string) {
     setSelected(p => {
@@ -454,12 +467,30 @@ export function AddFromLabelClaimModal({
         onClick={e => e.stopPropagation()}>
         <div className="px-5 py-3 border-b border-slate-200">
           <h2 className="text-base font-semibold text-slate-900">
-            Add from Label Claim (Insecticides)
+            Add from Label Claim
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             {cropName} · {timelineName}
           </p>
         </div>
+        {chemistryClasses.length > 1 && (
+          <div className="px-5 py-2 border-b border-slate-100 bg-white flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs text-slate-500 mr-1">Chemistry:</span>
+            {chemistryClasses.map(cc => (
+              <button
+                key={cc.value}
+                type="button"
+                onClick={() => { setChemistryClass(cc.value); setSelected(new Set()) }}
+                className={`text-[11px] px-2 py-0.5 rounded-full border ${
+                  chemistryClass === cc.value
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                }`}>
+                {cc.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="px-5 py-2.5 border-b border-slate-100 bg-slate-50 flex items-center gap-2 flex-wrap">
           <label className="text-xs text-slate-600">Filter by pest:</label>
           <select value={pestId} disabled={viewMode === 'by-crop-group'}
