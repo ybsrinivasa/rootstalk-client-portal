@@ -81,6 +81,51 @@ export default function InternalTrainingSessionDetailPage() {
   const [addRoles, setAddRoles] = useState<Set<string>>(new Set())
   const [adding, setAdding] = useState(false)
 
+  // Inline edit state — one trainee at a time.
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editName, setEditName] = useState('')
+  const [editRoles, setEditRoles] = useState<Set<string>>(new Set())
+  const [savingEdit, setSavingEdit] = useState(false)
+
+  function startEdit(s: TrainingStudent) {
+    setEditingId(s.id)
+    setEditName(s.name)
+    setEditRoles(new Set(s.assigned_roles))
+    setError('')
+  }
+  function cancelEdit() {
+    setEditingId(null)
+    setEditName('')
+    setEditRoles(new Set())
+  }
+  function toggleEditRole(role: string) {
+    setEditRoles(prev => {
+      const next = new Set(prev)
+      if (next.has(role)) next.delete(role)
+      else next.add(role)
+      return next
+    })
+  }
+  async function saveEdit() {
+    if (!clientId || !sessionId || !editingId) return
+    if (!editName.trim()) { setError('Name cannot be empty.'); return }
+    setSavingEdit(true)
+    setError('')
+    try {
+      await api.patch(
+        `/client/${clientId}/internal-training/sessions/${sessionId}/students/${editingId}`,
+        {
+          name: editName.trim(),
+          assigned_roles: Array.from(editRoles),
+        },
+      )
+      cancelEdit()
+      void load()
+    } catch (e: unknown) {
+      setError(extractErrorMessage(e, 'Failed to update trainee.'))
+    } finally { setSavingEdit(false) }
+  }
+
   const load = useCallback(async () => {
     if (!clientId || !sessionId) return
     setError('')
@@ -284,41 +329,104 @@ export default function InternalTrainingSessionDetailPage() {
               </tr>
             </thead>
             <tbody>
-              {session.students.map(s => (
-                <tr key={s.id} className="border-t border-slate-100">
-                  <td className="px-4 py-2 text-slate-800">
-                    {s.name}
-                    {s.is_existing_user && (
-                      <span className="ml-2 text-xs text-amber-600" title="Existing production user">
-                        (existing user)
+              {session.students.map(s => {
+                const isEditing = editingId === s.id
+                if (isEditing) {
+                  return (
+                    <tr key={s.id} className="border-t border-slate-100 bg-amber-50">
+                      <td className="px-4 py-2">
+                        <input
+                          type="text"
+                          value={editName}
+                          onChange={e => setEditName(e.target.value)}
+                          className="w-full px-2 py-1 text-sm border border-slate-300 rounded"
+                        />
+                      </td>
+                      <td className="px-4 py-2 text-slate-500 font-mono text-xs">
+                        {s.phone || '—'}
+                      </td>
+                      <td className="px-4 py-2">
+                        <div className="flex flex-wrap gap-2 items-center">
+                          <span className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-600 rounded">
+                            Farmer
+                          </span>
+                          {ALL_ROLES.map(r => (
+                            <label key={r} className="inline-flex items-center gap-1 text-xs text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editRoles.has(r)}
+                                onChange={() => toggleEditRole(r)}
+                                className="w-3.5 h-3.5 accent-purple-600"
+                              />
+                              {ROLE_LABELS[r]}
+                            </label>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2 text-slate-500 text-xs">{formatDate(s.joined_at)}</td>
+                      <td className="px-4 py-2 text-right whitespace-nowrap">
+                        <button
+                          onClick={saveEdit}
+                          disabled={savingEdit}
+                          className="text-xs text-emerald-700 hover:text-emerald-900 font-medium disabled:opacity-50 mr-3"
+                        >
+                          {savingEdit ? 'Saving…' : 'Save'}
+                        </button>
+                        <button
+                          onClick={cancelEdit}
+                          disabled={savingEdit}
+                          className="text-xs text-slate-500 hover:text-slate-700"
+                        >
+                          Cancel
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                }
+                return (
+                  <tr key={s.id} className="border-t border-slate-100">
+                    <td className="px-4 py-2 text-slate-800">
+                      {s.name}
+                      {s.is_existing_user && (
+                        <span className="ml-2 text-xs text-amber-600" title="Existing production user">
+                          (existing user)
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2 text-slate-600 font-mono text-xs">{s.phone || '—'}</td>
+                    <td className="px-4 py-2 text-slate-600">
+                      <span className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-700 rounded mr-1">
+                        Farmer
                       </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-2 text-slate-600 font-mono text-xs">{s.phone || '—'}</td>
-                  <td className="px-4 py-2 text-slate-600">
-                    <span className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-700 rounded mr-1">
-                      Farmer
-                    </span>
-                    {s.assigned_roles.map(r => (
-                      <span key={r} className="inline-block px-2 py-0.5 text-xs bg-purple-100 text-purple-800 rounded mr-1">
-                        {ROLE_LABELS[r] || r}
-                      </span>
-                    ))}
-                  </td>
-                  <td className="px-4 py-2 text-slate-600 text-xs">{formatDate(s.joined_at)}</td>
-                  <td className="px-4 py-2 text-right">
-                    {isDraft && (
-                      <button
-                        onClick={() => removeStudent(s.id)}
-                        disabled={busy === `remove-${s.id}`}
-                        className="text-xs text-red-600 hover:text-red-800 disabled:opacity-50"
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                      {s.assigned_roles.map(r => (
+                        <span key={r} className="inline-block px-2 py-0.5 text-xs bg-purple-100 text-purple-800 rounded mr-1">
+                          {ROLE_LABELS[r] || r}
+                        </span>
+                      ))}
+                    </td>
+                    <td className="px-4 py-2 text-slate-600 text-xs">{formatDate(s.joined_at)}</td>
+                    <td className="px-4 py-2 text-right whitespace-nowrap">
+                      {!isEnded && editingId === null && (
+                        <button
+                          onClick={() => startEdit(s)}
+                          className="text-xs text-purple-600 hover:text-purple-800 mr-3"
+                        >
+                          Edit
+                        </button>
+                      )}
+                      {isDraft && (
+                        <button
+                          onClick={() => removeStudent(s.id)}
+                          disabled={busy === `remove-${s.id}`}
+                          className="text-xs text-red-600 hover:text-red-800 disabled:opacity-50"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         )}
