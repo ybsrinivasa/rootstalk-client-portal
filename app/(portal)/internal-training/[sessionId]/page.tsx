@@ -186,8 +186,15 @@ export default function InternalTrainingSessionDetailPage() {
 
   if (loading) return <div className="py-20 text-center text-slate-400">Loading…</div>
   if (!session) return (
-    <div className="py-20 text-center text-slate-400">
-      Session not found. <Link href="/internal-training" className="text-purple-600">Back to list</Link>
+    <div className="max-w-5xl mx-auto px-6 py-8">
+      {error && (
+        <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800">
+          {error}
+        </div>
+      )}
+      <div className="py-10 text-center text-slate-400">
+        Session not found. <Link href="/internal-training" className="text-purple-600">Back to list</Link>
+      </div>
     </div>
   )
 
