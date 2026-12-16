@@ -433,8 +433,10 @@ export default function InternalTrainingSessionDetailPage() {
         )}
       </div>
 
-      {/* Add Trainee form (DRAFT or ACTIVE) */}
-      {!isEnded && (
+      {/* Add Trainee form — DRAFT only per YB 2026-12-16. Once the
+          session is ACTIVE or ENDED, no more participants can be
+          added — CA creates a fresh session for latecomers. */}
+      {isDraft && (
         <div className="bg-white rounded-lg border border-slate-200 p-4">
           <h2 className="text-sm font-semibold text-slate-700 mb-3">
             Add Trainee
@@ -490,6 +492,11 @@ export default function InternalTrainingSessionDetailPage() {
         </div>
       )}
 
+      {isActive && (
+        <div className="bg-slate-50 rounded-lg border border-slate-200 p-4 text-sm text-slate-600 text-center">
+          The session has started — no new trainees can be added. Create a fresh session if you need to onboard more participants.
+        </div>
+      )}
       {isEnded && (
         <div className="bg-slate-50 rounded-lg border border-slate-200 p-4 text-sm text-slate-600 text-center">
           This session has ended. Trainee data will be auto-deleted at the next nightly sweep.
