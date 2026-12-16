@@ -344,7 +344,7 @@ export default function InternalTrainingSessionDetailPage() {
                         />
                       </td>
                       <td className="px-4 py-2 text-slate-500 font-mono text-xs">
-                        {s.phone || '—'}
+                        {s.phone ? s.phone.replace(/^\+91/, '') : '—'}
                       </td>
                       <td className="px-4 py-2">
                         <div className="flex flex-wrap gap-2 items-center">
@@ -394,7 +394,7 @@ export default function InternalTrainingSessionDetailPage() {
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-2 text-slate-600 font-mono text-xs">{s.phone || '—'}</td>
+                    <td className="px-4 py-2 text-slate-600 font-mono text-xs">{s.phone ? s.phone.replace(/^\+91/, '') : '—'}</td>
                     <td className="px-4 py-2 text-slate-600">
                       <span className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-700 rounded mr-1">
                         Farmer
