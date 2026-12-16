@@ -75,9 +75,10 @@ export default function InternalTrainingSessionDetailPage() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
 
-  // Add Trainee form state
+  // Add Trainee form state. Phone is always auto-generated (+913xxx)
+  // per team call 2026-12-16 — real-phone entry removed from UX to
+  // prevent accidental mixing with production users.
   const [addName, setAddName] = useState('')
-  const [addPhone, setAddPhone] = useState('')
   const [addRoles, setAddRoles] = useState<Set<string>>(new Set())
   const [adding, setAdding] = useState(false)
 
@@ -192,12 +193,12 @@ export default function InternalTrainingSessionDetailPage() {
         `/client/${clientId}/internal-training/sessions/${sessionId}/students`,
         {
           name: addName.trim(),
-          phone: addPhone.trim() || null,
+          // No phone sent → backend auto-generates +913xxx. Real-phone
+          // entry intentionally removed from UI per 2026-12-16 team call.
           assigned_roles: Array.from(addRoles),
         },
       )
       setAddName('')
-      setAddPhone('')
       setAddRoles(new Set())
       void load()
     } catch (e: unknown) {
@@ -438,7 +439,7 @@ export default function InternalTrainingSessionDetailPage() {
           <h2 className="text-sm font-semibold text-slate-700 mb-3">
             Add Trainee
           </h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Name <span className="text-red-500">*</span>
@@ -450,20 +451,9 @@ export default function InternalTrainingSessionDetailPage() {
                 placeholder="e.g. Ramesh K"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Phone (optional)
-              </label>
-              <input
-                type="text"
-                value={addPhone}
-                onChange={e => setAddPhone(e.target.value)}
-                placeholder="Auto-generated if blank"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
               <p className="text-xs text-slate-500 mt-1">
-                Leave blank to auto-generate a +913xxx training phone.
+                A training phone (+913xxx) is auto-generated for every
+                trainee. OTP shows in-app at login — no SMS is sent.
               </p>
             </div>
             <div>
