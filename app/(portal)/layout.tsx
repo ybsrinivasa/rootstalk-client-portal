@@ -165,6 +165,9 @@ interface NavItem {
   /** 2026-11-24 — Hidden unless the Client has touchpoints_enabled=true
    *  (SA toggles from SA Portal Feature Access panel). */
   touchpointsFeature?: boolean
+  /** 2026-12-16 — Hidden unless the Client has
+   *  internal_training_enabled=true (spec v0.3). Also CA-only. */
+  internalTrainingFeature?: boolean
   group: string
 }
 
@@ -229,7 +232,12 @@ const ALL_NAV: NavItem[] = [
   // ending a 12-day practice session. Shows current session status
   // + counts + End button, or a Start button when no session is
   // running. Backend endpoints in app/modules/clients/training_router.py.
-  { href: '/training',           label: 'Training Sandbox',  Icon: IconTraining,     group: 'DATA', caOnly: true },
+  { href: '/training',           label: 'Farmer Training Sandbox', Icon: IconTraining, group: 'DATA', caOnly: true },
+  // 2026-12-16 — Internal Training (spec v0.3). CA creates ≤3-day in-
+  // person training sessions for the Client's own field team. Trainees
+  // use the PWA; all data isolated in a workspace Client auto-deleted
+  // at session end. SA enables the feature per-Client.
+  { href: '/internal-training',  label: 'Internal Training', Icon: IconTraining,     group: 'DATA', caOnly: true, internalTrainingFeature: true },
   { href: '/farm-pundits',       label: 'FarmPundits',       Icon: IconFarmPundits,  group: 'PORTAL', caOnly: true },
   { href: '/users',              label: 'Users',             Icon: IconUsers,        group: 'PORTAL' },
   { href: '/setup',              label: 'Setup',             Icon: IconSetup,        group: 'PORTAL' },
@@ -307,6 +315,9 @@ function getNavForRoles(roles: string[], client: CPClient | null): NavItem[] {
   // returns false once expired. Undefined on pre-upgrade cached
   // CPClient — treated as off until the branding refresh lands.
   const touchpointsOn = client?.touchpoints_enabled === true
+  // 2026-12-16 — Internal Training gate. Mirror of messaging/
+  // touchpoints — SA toggles internal_training_enabled per-Client.
+  const internalTrainingOn = client?.internal_training_enabled === true
 
   // CA is exclusive (Batch K) — sees everything. CONTENT_MANAGER
   // (Batch Q, 2026-05-18) is the synthesised role for a CM who
@@ -322,6 +333,7 @@ function getNavForRoles(roles: string[], client: CPClient | null): NavItem[] {
       if (item.soilTestingLab && !soilTestingLabOn) return false
       if (item.messagingFeature && !messagingOn) return false
       if (item.touchpointsFeature && !touchpointsOn) return false
+      if (item.internalTrainingFeature && !internalTrainingOn) return false
       return true
     })
   }
@@ -349,6 +361,7 @@ function getNavForRoles(roles: string[], client: CPClient | null): NavItem[] {
     if (item.soilTestingLab && !soilTestingLabOn) return false
     if (item.messagingFeature && !messagingOn) return false
     if (item.touchpointsFeature && !touchpointsOn) return false
+    if (item.internalTrainingFeature && !internalTrainingOn) return false
     if (item.caOnly) return false
     return true
   })

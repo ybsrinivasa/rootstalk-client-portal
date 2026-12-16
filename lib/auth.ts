@@ -82,6 +82,11 @@ export interface CPClient {
   touchpoints_enabled?: boolean
   touchpoints_expires_at?: string | null
   touchpoints_days_remaining?: number | null
+  /** 2026-12-16 — Internal Training (spec v0.3) SA toggle. Gates the
+   *  CA nav tile for session management. Undefined on pre-upgrade
+   *  cached CPClient — treated as false until layout refreshes
+   *  branding on mount. */
+  internal_training_enabled?: boolean
   /** 2026-10-16 — Coaching workspace access state (hybrid access).
    *  Present only for is_coaching=true workspaces; absent on real
    *  clients. Drives the GRACE days-remaining and ARCHIVED read-only

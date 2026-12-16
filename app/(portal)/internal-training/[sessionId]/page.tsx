@@ -1,0 +1,395 @@
+'use client'
+
+// Internal Training (spec v0.3) — session detail page.
+// Trainee CRUD, Start/End buttons, status gating.
+// Backend endpoints: /client/{cid}/internal-training/sessions/{sid}/*.
+
+import { useCallback, useEffect, useState } from 'react'
+import { useParams, useRouter } from 'next/navigation'
+import Link from 'next/link'
+import { getClient } from '@/lib/auth'
+import api from '@/lib/api'
+import { extractErrorMessage } from '@/lib/errors'
+
+interface TrainingStudent {
+  id: string
+  user_id: string
+  name: string
+  phone: string | null
+  assigned_roles: string[]
+  is_existing_user: boolean
+  joined_at: string
+}
+
+interface TrainingSessionDetail {
+  id: string
+  real_client_id: string
+  workspace_client_id: string | null
+  name: string
+  crop_cosh_id: string | null
+  starts_at: string
+  ends_at: string
+  status: 'DRAFT' | 'ACTIVE' | 'ENDED'
+  created_by_user_id: string
+  created_at: string
+  notes: string | null
+  student_count: number
+  students: TrainingStudent[]
+}
+
+const ALL_ROLES = ['FACILITATOR', 'DEALER', 'FARM_PUNDIT'] as const
+const ROLE_LABELS: Record<string, string> = {
+  FACILITATOR: 'Facilitator',
+  DEALER: 'Dealer',
+  FARM_PUNDIT: 'Expert',
+}
+
+function formatDate(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  })
+}
+
+function statusChip(status: TrainingSessionDetail['status']) {
+  const colors: Record<typeof status, string> = {
+    DRAFT: 'bg-slate-100 text-slate-700',
+    ACTIVE: 'bg-emerald-100 text-emerald-800',
+    ENDED: 'bg-slate-200 text-slate-600',
+  }
+  return (
+    <span className={`inline-block text-xs font-medium px-2 py-0.5 rounded ${colors[status]}`}>
+      {status}
+    </span>
+  )
+}
+
+export default function InternalTrainingSessionDetailPage() {
+  const { sessionId } = useParams()
+  const router = useRouter()
+  const client = getClient()
+  const clientId = client?.id
+
+  const [session, setSession] = useState<TrainingSessionDetail | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+
+  // Add Trainee form state
+  const [addName, setAddName] = useState('')
+  const [addPhone, setAddPhone] = useState('')
+  const [addRoles, setAddRoles] = useState<Set<string>>(new Set())
+  const [adding, setAdding] = useState(false)
+
+  const load = useCallback(async () => {
+    if (!clientId || !sessionId) return
+    setError('')
+    try {
+      const { data } = await api.get<TrainingSessionDetail>(
+        `/client/${clientId}/internal-training/sessions/${sessionId}`,
+      )
+      setSession(data)
+    } catch (e: unknown) {
+      setError(extractErrorMessage(e, 'Failed to load session.'))
+    } finally {
+      setLoading(false)
+    }
+  }, [clientId, sessionId])
+
+  useEffect(() => { void load() }, [load])
+
+  async function startSession() {
+    if (!clientId || !sessionId) return
+    setBusy('start')
+    setError('')
+    try {
+      await api.post(`/client/${clientId}/internal-training/sessions/${sessionId}/start`)
+      void load()
+    } catch (e: unknown) {
+      setError(extractErrorMessage(e, 'Failed to start session.'))
+    } finally { setBusy(null) }
+  }
+
+  async function endSession() {
+    if (!clientId || !sessionId) return
+    if (!confirm('End this training session? Trainee data will be auto-deleted at the next nightly sweep.')) return
+    setBusy('end')
+    setError('')
+    try {
+      await api.post(`/client/${clientId}/internal-training/sessions/${sessionId}/end`)
+      void load()
+    } catch (e: unknown) {
+      setError(extractErrorMessage(e, 'Failed to end session.'))
+    } finally { setBusy(null) }
+  }
+
+  async function deleteSession() {
+    if (!clientId || !sessionId) return
+    if (!confirm('Delete this DRAFT session? This cannot be undone.')) return
+    setBusy('delete')
+    setError('')
+    try {
+      await api.delete(`/client/${clientId}/internal-training/sessions/${sessionId}`)
+      router.push('/internal-training')
+    } catch (e: unknown) {
+      setError(extractErrorMessage(e, 'Failed to delete session.'))
+      setBusy(null)
+    }
+  }
+
+  async function addStudent() {
+    if (!clientId || !sessionId) return
+    if (!addName.trim()) { setError('Trainee name is required.'); return }
+    setAdding(true)
+    setError('')
+    try {
+      await api.post(
+        `/client/${clientId}/internal-training/sessions/${sessionId}/students`,
+        {
+          name: addName.trim(),
+          phone: addPhone.trim() || null,
+          assigned_roles: Array.from(addRoles),
+        },
+      )
+      setAddName('')
+      setAddPhone('')
+      setAddRoles(new Set())
+      void load()
+    } catch (e: unknown) {
+      setError(extractErrorMessage(e, 'Failed to add trainee.'))
+    } finally { setAdding(false) }
+  }
+
+  async function removeStudent(studentId: string) {
+    if (!clientId || !sessionId) return
+    if (!confirm('Remove this trainee from the session?')) return
+    setBusy(`remove-${studentId}`)
+    setError('')
+    try {
+      await api.delete(
+        `/client/${clientId}/internal-training/sessions/${sessionId}/students/${studentId}`,
+      )
+      void load()
+    } catch (e: unknown) {
+      setError(extractErrorMessage(e, 'Failed to remove trainee.'))
+    } finally { setBusy(null) }
+  }
+
+  function toggleRole(role: string) {
+    setAddRoles(prev => {
+      const next = new Set(prev)
+      if (next.has(role)) next.delete(role)
+      else next.add(role)
+      return next
+    })
+  }
+
+  if (loading) return <div className="py-20 text-center text-slate-400">Loading…</div>
+  if (!session) return (
+    <div className="py-20 text-center text-slate-400">
+      Session not found. <Link href="/internal-training" className="text-purple-600">Back to list</Link>
+    </div>
+  )
+
+  const isDraft = session.status === 'DRAFT'
+  const isActive = session.status === 'ACTIVE'
+  const isEnded = session.status === 'ENDED'
+
+  return (
+    <div className="max-w-5xl mx-auto px-6 py-8">
+      <div className="mb-6">
+        <Link href="/internal-training" className="text-sm text-purple-600 hover:text-purple-800">
+          ← Back to sessions
+        </Link>
+      </div>
+
+      {error && (
+        <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800">
+          {error}
+        </div>
+      )}
+
+      <div className="flex items-start justify-between mb-6">
+        <div>
+          <div className="flex items-center gap-3 mb-1">
+            <h1 className="text-2xl font-semibold text-slate-800">{session.name}</h1>
+            {statusChip(session.status)}
+          </div>
+          <p className="text-sm text-slate-500">
+            {formatDate(session.starts_at)} → {formatDate(session.ends_at)}
+            {' · '}
+            {session.student_count} trainee{session.student_count === 1 ? '' : 's'}
+          </p>
+          {session.notes && (
+            <p className="text-sm text-slate-600 mt-2 italic">{session.notes}</p>
+          )}
+        </div>
+        <div className="flex gap-2">
+          {isDraft && (
+            <>
+              <button
+                onClick={startSession}
+                disabled={busy !== null || session.students.length === 0}
+                className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+                title={session.students.length === 0 ? 'Add at least one trainee first' : undefined}
+              >
+                {busy === 'start' ? 'Starting…' : 'Start Session'}
+              </button>
+              <button
+                onClick={deleteSession}
+                disabled={busy !== null}
+                className="px-3 py-2 rounded-lg border border-red-300 text-red-600 text-sm hover:bg-red-50 disabled:opacity-50"
+              >
+                Delete
+              </button>
+            </>
+          )}
+          {isActive && (
+            <button
+              onClick={endSession}
+              disabled={busy !== null}
+              className="px-4 py-2 rounded-lg bg-slate-700 text-white text-sm font-medium hover:bg-slate-800 disabled:opacity-50"
+            >
+              {busy === 'end' ? 'Ending…' : 'End Session'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Trainees section */}
+      <div className="bg-white rounded-lg border border-slate-200 overflow-hidden mb-6">
+        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
+          <h2 className="text-sm font-semibold text-slate-700">Trainees</h2>
+        </div>
+        {session.students.length === 0 ? (
+          <div className="py-10 text-center text-slate-400 text-sm">
+            No trainees added yet.
+          </div>
+        ) : (
+          <table className="w-full text-sm">
+            <thead className="text-slate-600 text-xs">
+              <tr>
+                <th className="text-left px-4 py-2 font-medium">Name</th>
+                <th className="text-left px-4 py-2 font-medium">Phone</th>
+                <th className="text-left px-4 py-2 font-medium">Roles</th>
+                <th className="text-left px-4 py-2 font-medium">Joined</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {session.students.map(s => (
+                <tr key={s.id} className="border-t border-slate-100">
+                  <td className="px-4 py-2 text-slate-800">
+                    {s.name}
+                    {s.is_existing_user && (
+                      <span className="ml-2 text-xs text-amber-600" title="Existing production user">
+                        (existing user)
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2 text-slate-600 font-mono text-xs">{s.phone || '—'}</td>
+                  <td className="px-4 py-2 text-slate-600">
+                    <span className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-700 rounded mr-1">
+                      Farmer
+                    </span>
+                    {s.assigned_roles.map(r => (
+                      <span key={r} className="inline-block px-2 py-0.5 text-xs bg-purple-100 text-purple-800 rounded mr-1">
+                        {ROLE_LABELS[r] || r}
+                      </span>
+                    ))}
+                  </td>
+                  <td className="px-4 py-2 text-slate-600 text-xs">{formatDate(s.joined_at)}</td>
+                  <td className="px-4 py-2 text-right">
+                    {isDraft && (
+                      <button
+                        onClick={() => removeStudent(s.id)}
+                        disabled={busy === `remove-${s.id}`}
+                        className="text-xs text-red-600 hover:text-red-800 disabled:opacity-50"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* Add Trainee form (DRAFT or ACTIVE) */}
+      {!isEnded && (
+        <div className="bg-white rounded-lg border border-slate-200 p-4">
+          <h2 className="text-sm font-semibold text-slate-700 mb-3">
+            Add Trainee
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Name <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                value={addName}
+                onChange={e => setAddName(e.target.value)}
+                placeholder="e.g. Ramesh K"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Phone (optional)
+              </label>
+              <input
+                type="text"
+                value={addPhone}
+                onChange={e => setAddPhone(e.target.value)}
+                placeholder="Auto-generated if blank"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+              <p className="text-xs text-slate-500 mt-1">
+                Leave blank to auto-generate a +913xxx training phone.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Session roles
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <span className="inline-block px-2 py-1 text-xs bg-slate-100 text-slate-600 rounded">
+                  Farmer (always)
+                </span>
+                {ALL_ROLES.map(r => (
+                  <label key={r} className="inline-flex items-center gap-1 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={addRoles.has(r)}
+                      onChange={() => toggleRole(r)}
+                      className="w-3.5 h-3.5 accent-purple-600"
+                    />
+                    {ROLE_LABELS[r]}
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="mt-3 flex justify-end">
+            <button
+              onClick={addStudent}
+              disabled={adding || !addName.trim()}
+              className="px-4 py-2 rounded-lg bg-purple-600 text-white text-sm font-medium hover:bg-purple-700 disabled:opacity-50"
+            >
+              {adding ? 'Adding…' : 'Add Trainee'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isEnded && (
+        <div className="bg-slate-50 rounded-lg border border-slate-200 p-4 text-sm text-slate-600 text-center">
+          This session has ended. Trainee data will be auto-deleted at the next nightly sweep.
+        </div>
+      )}
+    </div>
+  )
+}
