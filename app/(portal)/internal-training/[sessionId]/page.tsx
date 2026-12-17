@@ -19,7 +19,20 @@ interface TrainingStudent {
   assigned_roles: string[]
   is_existing_user: boolean
   joined_at: string
+  state_cosh_id: string | null
+  district_cosh_id: string | null
+  state_name: string | null
+  district_name: string | null
 }
+
+interface CoshDistrict { cosh_id: string; name: string | null; name_en: string | null }
+interface CoshState {
+  cosh_id: string
+  name: string | null
+  name_en: string | null
+  districts: CoshDistrict[]
+}
+interface CoshLocations { states: CoshState[] }
 
 interface TrainingSessionDetail {
   id: string
@@ -80,7 +93,19 @@ export default function InternalTrainingSessionDetailPage() {
   // prevent accidental mixing with production users.
   const [addName, setAddName] = useState('')
   const [addRoles, setAddRoles] = useState<Set<string>>(new Set())
+  const [addStateId, setAddStateId] = useState('')
+  const [addDistrictId, setAddDistrictId] = useState('')
   const [adding, setAdding] = useState(false)
+
+  // Location picker source — same endpoint PWA uses on Profile.
+  // Required at add-trainee time so the trainee's PWA advisory +
+  // cluster lookup works from the first tap (no profile-setup detour).
+  const [locations, setLocations] = useState<CoshLocations | null>(null)
+  useEffect(() => {
+    api.get<CoshLocations>('/cosh/locations/india')
+      .then(r => setLocations(r.data))
+      .catch(() => { /* non-fatal; form will be disabled with hint */ })
+  }, [])
 
   // Inline edit state — one trainee at a time.
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -186,6 +211,8 @@ export default function InternalTrainingSessionDetailPage() {
   async function addStudent() {
     if (!clientId || !sessionId) return
     if (!addName.trim()) { setError('Trainee name is required.'); return }
+    if (!addStateId) { setError('Please pick the trainee\'s State.'); return }
+    if (!addDistrictId) { setError('Please pick the trainee\'s District.'); return }
     setAdding(true)
     setError('')
     try {
@@ -196,10 +223,14 @@ export default function InternalTrainingSessionDetailPage() {
           // No phone sent → backend auto-generates +913xxx. Real-phone
           // entry intentionally removed from UI per 2026-12-16 team call.
           assigned_roles: Array.from(addRoles),
+          state_cosh_id: addStateId,
+          district_cosh_id: addDistrictId,
         },
       )
       setAddName('')
       setAddRoles(new Set())
+      setAddStateId('')
+      setAddDistrictId('')
       void load()
     } catch (e: unknown) {
       setError(extractErrorMessage(e, 'Failed to add trainee.'))
@@ -324,6 +355,7 @@ export default function InternalTrainingSessionDetailPage() {
               <tr>
                 <th className="text-left px-4 py-2 font-medium">Name</th>
                 <th className="text-left px-4 py-2 font-medium">Phone</th>
+                <th className="text-left px-4 py-2 font-medium">Location</th>
                 <th className="text-left px-4 py-2 font-medium">Roles</th>
                 <th className="text-left px-4 py-2 font-medium">Joined</th>
                 <th></th>
@@ -345,6 +377,10 @@ export default function InternalTrainingSessionDetailPage() {
                       </td>
                       <td className="px-4 py-2 text-slate-500 font-mono text-xs">
                         {s.phone ? s.phone.replace(/^\+91/, '') : '—'}
+                      </td>
+                      <td className="px-4 py-2 text-slate-500 text-xs">
+                        {s.district_name || '—'}
+                        {s.state_name ? <span className="text-slate-400">, {s.state_name}</span> : null}
                       </td>
                       <td className="px-4 py-2">
                         <div className="flex flex-wrap gap-2 items-center">
@@ -395,6 +431,10 @@ export default function InternalTrainingSessionDetailPage() {
                       )}
                     </td>
                     <td className="px-4 py-2 text-slate-600 font-mono text-xs">{s.phone ? s.phone.replace(/^\+91/, '') : '—'}</td>
+                    <td className="px-4 py-2 text-slate-600 text-xs">
+                      {s.district_name || '—'}
+                      {s.state_name ? <span className="text-slate-400">, {s.state_name}</span> : null}
+                    </td>
                     <td className="px-4 py-2 text-slate-600">
                       <span className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-700 rounded mr-1">
                         Farmer
@@ -479,11 +519,53 @@ export default function InternalTrainingSessionDetailPage() {
                 ))}
               </div>
             </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                State <span className="text-red-500">*</span>
+              </label>
+              <select
+                value={addStateId}
+                onChange={e => { setAddStateId(e.target.value); setAddDistrictId('') }}
+                disabled={!locations}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+              >
+                <option value="">
+                  {locations ? 'Select a state…' : 'Loading locations…'}
+                </option>
+                {locations?.states.map(s => (
+                  <option key={s.cosh_id} value={s.cosh_id}>
+                    {s.name || s.name_en || s.cosh_id}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                District <span className="text-red-500">*</span>
+              </label>
+              <select
+                value={addDistrictId}
+                onChange={e => setAddDistrictId(e.target.value)}
+                disabled={!addStateId}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+              >
+                <option value="">
+                  {addStateId ? 'Select a district…' : 'Pick a state first'}
+                </option>
+                {addStateId && locations?.states
+                  .find(s => s.cosh_id === addStateId)?.districts
+                  .map(d => (
+                    <option key={d.cosh_id} value={d.cosh_id}>
+                      {d.name || d.name_en || d.cosh_id}
+                    </option>
+                  ))}
+              </select>
+            </div>
           </div>
           <div className="mt-3 flex justify-end">
             <button
               onClick={addStudent}
-              disabled={adding || !addName.trim()}
+              disabled={adding || !addName.trim() || !addStateId || !addDistrictId}
               className="px-4 py-2 rounded-lg bg-purple-600 text-white text-sm font-medium hover:bg-purple-700 disabled:opacity-50"
             >
               {adding ? 'Adding…' : 'Add Trainee'}
