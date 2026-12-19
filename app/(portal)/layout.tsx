@@ -241,6 +241,10 @@ const ALL_NAV: NavItem[] = [
   { href: '/farm-pundits',       label: 'FarmPundits',       Icon: IconFarmPundits,  group: 'PORTAL', caOnly: true },
   { href: '/users',              label: 'Users',             Icon: IconUsers,        group: 'PORTAL' },
   { href: '/setup',              label: 'Setup',             Icon: IconSetup,        group: 'PORTAL' },
+  // 2026-12-19 — CA-visible monthly markup payout report. Shows what
+  // eywafarm owes this client + the payment-ack workflow state. CA-
+  // only because acknowledgement is a CA-level action.
+  { href: '/settlements',        label: 'Payouts',           Icon: IconReports,      group: 'PORTAL', caOnly: true },
   { href: '/profile',            label: 'Company Profile',   Icon: IconBuilding,     group: 'PORTAL', caOnly: true },
   // 2026-06-28 — CA-only test-data cleanup screen. Clears practice
   // subscriptions (and their cascade) ahead of client training going

@@ -12,6 +12,12 @@ interface ClientCrop {
   id: string; crop_cosh_id: string; status: string; added_at: string
   crop_name_en?: string | null
 }
+interface CropPricing {
+  crop_cosh_id: string
+  markup_paise: number
+  updated_at: string
+  updated_by_user_id: string | null
+}
 interface AvailableCrop {
   cosh_id: string; name_en: string; status: string
 }
@@ -67,6 +73,17 @@ export default function SetupPage() {
 
   const [cropForm, setCropForm] = useState({ crop_cosh_id: '' })
 
+  // 2026-12-19 — Per-crop markup over the platform base. CA sets the
+  // additional charge per crop; defaults 0. Lives in a parallel map
+  // keyed by crop_cosh_id. Edits don't retroactively change any
+  // existing sub (snapshotted at sub-create time).
+  const [pricing, setPricing] = useState<Record<string, CropPricing>>({})
+  const [baseFeePaise, setBaseFeePaise] = useState<number | null>(null)
+  const [editingMarkup, setEditingMarkup] = useState<string | null>(null)
+  const [markupInput, setMarkupInput] = useState('')
+  const [savingMarkup, setSavingMarkup] = useState(false)
+  const [markupError, setMarkupError] = useState('')
+
   // Query SLA tab state. `sla` is the server-side snapshot (or null
   // while loading); `slaInput` is the form value — string so empty
   // means "reset to default" and we don't coerce 0 or NaN into the
@@ -91,7 +108,9 @@ export default function SetupPage() {
       api.get<ClientLocation[]>(`/client/${clientId}/locations`).catch(() => ({ data: [] as ClientLocation[] })),
       api.get<ClientCrop[]>(`/client/${clientId}/crops`).catch(() => ({ data: [] as ClientCrop[] })),
       api.get<AvailableCrop[]>(`/client/${clientId}/available-crops`).catch(() => ({ data: [] as AvailableCrop[] })),
-    ]).then(([uniRes, locRes, cropRes, availRes]) => {
+      api.get<CropPricing[]>(`/client/${clientId}/crop-pricing`).catch(() => ({ data: [] as CropPricing[] })),
+      api.get<{ base_subscription_fee_paise: number }>('/platform-settings').catch(() => ({ data: { base_subscription_fee_paise: 9900 } })),
+    ]).then(([uniRes, locRes, cropRes, availRes, priceRes, baseRes]) => {
       setUniverse(uniRes.data)
       const keys = new Set<string>()
       for (const l of locRes.data) {
@@ -100,8 +119,49 @@ export default function SetupPage() {
       setSelectedKeys(keys)
       setCrops(cropRes.data)
       setAvailable(availRes.data)
+      const p: Record<string, CropPricing> = {}
+      for (const row of priceRes.data) p[row.crop_cosh_id] = row
+      setPricing(p)
+      setBaseFeePaise(baseRes.data.base_subscription_fee_paise)
     }).finally(() => setLoading(false))
   }, [clientId])
+
+  function markupPaiseFor(cropId: string): number {
+    return pricing[cropId]?.markup_paise ?? 0
+  }
+
+  function startEditMarkup(cropId: string) {
+    setMarkupInput(((pricing[cropId]?.markup_paise ?? 0) / 100).toFixed(2))
+    setMarkupError('')
+    setEditingMarkup(cropId)
+  }
+
+  async function saveMarkup(cropId: string) {
+    setMarkupError('')
+    const rupees = parseFloat(markupInput)
+    if (isNaN(rupees) || rupees < 0) {
+      setMarkupError('Enter 0 or a positive amount.')
+      return
+    }
+    const paise = Math.round(rupees * 100)
+    if (paise > 10_000_000) {
+      setMarkupError('Markup cannot exceed ₹1,00,000 per sub.')
+      return
+    }
+    setSavingMarkup(true)
+    try {
+      const { data } = await api.put<CropPricing>(
+        `/client/${clientId}/crops/${cropId}/markup`,
+        { markup_paise: paise },
+      )
+      setPricing(prev => ({ ...prev, [cropId]: data }))
+      setEditingMarkup(null)
+    } catch (e) {
+      setMarkupError(extractErrorMessage(e, 'Failed to save markup.'))
+    } finally {
+      setSavingMarkup(false)
+    }
+  }
 
   // Lazy-load the SLA snapshot when the Queries tab is first opened.
   // We don't preload it with the other tabs because it's a CA-focused
@@ -295,6 +355,20 @@ export default function SetupPage() {
         </div>
       ) : tab === 'crops' ? (
         <div className="space-y-4">
+          {/* 2026-12-19 — Base + markup intro banner. Shows the CA the
+              platform's SA-set base so they understand what their
+              markup adds to. */}
+          {baseFeePaise !== null && (
+            <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 text-sm">
+              <p className="text-blue-900">
+                Platform base is{' '}
+                <span className="font-semibold">₹{(baseFeePaise / 100).toFixed(2)}</span>{' '}
+                per self-subscription. Your per-crop markup adds on top
+                — farmers see the total at subscribe time. Markup
+                changes only apply to new subscriptions.
+              </p>
+            </div>
+          )}
           {/* Add Crop Form */}
           <div className="bg-white rounded-2xl border border-slate-100 p-5 shadow-sm">
             <h3 className="font-semibold text-slate-800 mb-4">Add Crop</h3>
@@ -323,6 +397,10 @@ export default function SetupPage() {
             {error && <p className="text-sm text-red-600 mt-2">{error}</p>}
           </div>
 
+          {markupError && (
+            <p className="text-sm text-red-600 -mt-2">{markupError}</p>
+          )}
+
           {/* Crops list */}
           {crops.length === 0 ? (
             <div className="bg-white rounded-2xl p-8 text-center border border-dashed border-slate-200">
@@ -334,21 +412,68 @@ export default function SetupPage() {
                 <thead className="bg-slate-50 border-b border-slate-100">
                   <tr>
                     <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Crop</th>
-                    <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Cosh ID</th>
                     <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Status</th>
+                    <th className="text-right px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Markup (₹)</th>
+                    <th className="text-right px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Farmer pays</th>
                     <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Added</th>
                     <th className="px-5 py-3"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-50">
-                  {crops.map(crop => (
+                  {crops.map(crop => {
+                    const markup = markupPaiseFor(crop.crop_cosh_id)
+                    const total = (baseFeePaise ?? 0) + markup
+                    const isEditing = editingMarkup === crop.crop_cosh_id
+                    return (
                     <tr key={crop.id}>
-                      <td className="px-5 py-3 text-slate-800 font-medium">{crop.crop_name_en || '—'}</td>
-                      <td className="px-5 py-3 font-mono text-xs text-slate-500">{crop.crop_cosh_id}</td>
+                      <td className="px-5 py-3">
+                        <p className="text-slate-800 font-medium">{crop.crop_name_en || '—'}</p>
+                        <p className="font-mono text-[10px] text-slate-400">{crop.crop_cosh_id}</p>
+                      </td>
                       <td className="px-5 py-3">
                         <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${crop.status === 'ACTIVE' ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-slate-500'}`}>
                           {crop.status}
                         </span>
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        {isEditing ? (
+                          <div className="inline-flex items-center gap-1">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={markupInput}
+                              onChange={e => setMarkupInput(e.target.value)}
+                              disabled={savingMarkup}
+                              autoFocus
+                              className="w-24 px-2 py-1 border border-slate-300 rounded text-sm text-right"
+                            />
+                            <button
+                              onClick={() => saveMarkup(crop.crop_cosh_id)}
+                              disabled={savingMarkup}
+                              className="text-xs text-emerald-700 font-medium disabled:opacity-50"
+                            >
+                              {savingMarkup ? '…' : 'Save'}
+                            </button>
+                            <button
+                              onClick={() => { setEditingMarkup(null); setMarkupError('') }}
+                              disabled={savingMarkup}
+                              className="text-xs text-slate-500"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => startEditMarkup(crop.crop_cosh_id)}
+                            className="text-sm text-slate-700 hover:text-slate-900 hover:underline"
+                          >
+                            {markup === 0 ? '0.00' : (markup / 100).toFixed(2)}
+                          </button>
+                        )}
+                      </td>
+                      <td className="px-5 py-3 text-right text-slate-900 font-semibold">
+                        ₹{(total / 100).toFixed(2)}
                       </td>
                       <td className="px-5 py-3 text-slate-400 text-xs">{new Date(crop.added_at).toLocaleDateString()}</td>
                       <td className="px-5 py-3 text-right">
@@ -360,7 +485,7 @@ export default function SetupPage() {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                  )})}
                 </tbody>
               </table>
             </div>
