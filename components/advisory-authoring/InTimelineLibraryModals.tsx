@@ -43,6 +43,9 @@ interface PLPractice {
   instructions: string | null
   // 2026-12-11 — SA/CM → SE guidance; library-only, truncated below.
   curator_note: string | null
+  // 2026-12-20 — Humanised value chip from backend
+  // (_summarise_elements). Shown after the taxonomy chips.
+  values_summary: string | null
 }
 interface PLCategory {
   id: string
@@ -261,11 +264,17 @@ function CategoryBlock({
                   <input type="checkbox" checked={selected.has(p.id)}
                     onChange={() => onTogglePractice(p.id)} className="mt-0.5" />
                   <div className="flex-1 min-w-0 text-xs">
-                    <div className="font-medium text-slate-900">
-                      {p.common_name_of_input || p.general_information || '(blank)'}
-                    </div>
+                    {(p.common_name_of_input || p.general_information) && (
+                      <div className="font-medium text-slate-900">
+                        {p.common_name_of_input || p.general_information}
+                      </div>
+                    )}
                     <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
                       <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
+                      {/* 2026-12-20 — Humanised value chip (e.g. "60 · cm"). */}
+                      {p.values_summary && (
+                        <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.values_summary}</span>
+                      )}
                       {p.ai_concentration && (
                         <span>AI: {p.ai_concentration}{p.formulation_type ? ` ${p.formulation_type}` : ''}</span>
                       )}
@@ -858,9 +867,17 @@ export function AddFromAdvisoryLibraryModal({
                   <input type="checkbox" checked={selected.has(p.id)}
                     onChange={() => togglePractice(p.id)} className="mt-0.5" />
                   <div className="flex-1 min-w-0 text-xs">
-                    <div className="font-medium text-slate-900">
-                      {p.common_name_of_input || p.general_information || '(blank)'}
-                    </div>
+                    {/* 2026-12-20 — Drop the '(blank)' fallback literal. CHA
+                        advisory library doesn't currently emit a server-computed
+                        values_summary (unlike Package Library); if we see the same
+                        "nothing to show" symptom on CHA non-input rows, mirror the
+                        Package Library router's _summarise_elements on the CHA
+                        backend. Scope note left here deliberately. */}
+                    {(p.common_name_of_input || p.general_information) && (
+                      <div className="font-medium text-slate-900">
+                        {p.common_name_of_input || p.general_information}
+                      </div>
+                    )}
                     <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
                       <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0}</span>
                       {p.l1 && p.l2 && (

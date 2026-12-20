@@ -1943,6 +1943,9 @@ interface PLPractice {
   // 2026-12-11 — SA/CM → CA SE guidance; library-only. Shown
   // truncated below each row with a "more" affordance on hover.
   curator_note: string | null
+  // 2026-12-20 — Server-computed humanised value chip; see
+  // Package Library backend router _summarise_elements.
+  values_summary: string | null
 }
 interface PLCategory {
   id: string
@@ -2081,12 +2084,19 @@ function PLCategoryBlock({
                 .sort((a, b) => a.display_order - b.display_order)
                 .map(p => (
                   <div key={p.id} className="px-4 py-2 hover:bg-slate-50">
-                    <div className="text-xs font-medium text-slate-900">
-                      {p.common_name_of_input || p.general_information || '(blank)'}
-                    </div>
+                    {(p.common_name_of_input || p.general_information) && (
+                      <div className="text-xs font-medium text-slate-900">
+                        {p.common_name_of_input || p.general_information}
+                      </div>
+                    )}
                     <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-2">
                       <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l0}</span>
                       <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.l1} · {p.l2}</span>
+                      {/* 2026-12-20 — Humanised data after the L0-L1-L2 taxonomy chips.
+                          Backend-computed; skipped when no meaningful value. */}
+                      {p.values_summary && (
+                        <span className="px-1.5 py-0.5 bg-slate-100 rounded">{p.values_summary}</span>
+                      )}
                       {chips[p.id] === 'CROP' && (
                         <span className="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-semibold"
                           title="CIBRC-approved for this crop (any pest).">
