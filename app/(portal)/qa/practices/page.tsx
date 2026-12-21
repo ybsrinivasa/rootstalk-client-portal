@@ -1,10 +1,19 @@
 'use client'
-import { useEffect, useState, useMemo, Suspense } from 'react'
+import { useEffect, useState, useMemo, Suspense, createContext, useContext, type CSSProperties } from 'react'
 import Link from 'next/link'
 import { useSearchParams, useRouter, usePathname } from 'next/navigation'
 import api from '@/lib/api'
 import { getClient } from '@/lib/auth'
 import FilterChips, { ActiveChip } from '@/components/cca/FilterChips'
+import {
+  DndContext, closestCenter, PointerSensor, KeyboardSensor,
+  useSensor, useSensors, type DragEndEvent,
+} from '@dnd-kit/core'
+import {
+  SortableContext, verticalListSortingStrategy, arrayMove,
+  sortableKeyboardCoordinates, useSortable,
+} from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
 
 interface QaPractice {
   id: string
@@ -98,6 +107,34 @@ function QaPracticesContent() {
   const showingFrom = data.total === 0 ? 0 : offset + 1
   const showingTo = Math.min(offset + data.items.length, data.total)
 
+  // Drag-reorder is only meaningful when a single timeline is selected
+  // and all rows fit the current page. (2026-12-21)
+  const dragReorderEnabled = Boolean(timelineFilter) && data.total <= PAGE_SIZE
+  const dndSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+  async function handleDragEnd(event: DragEndEvent) {
+    if (!clientId || !timelineFilter) return
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+    const oldIndex = data.items.findIndex(p => p.id === active.id)
+    const newIndex = data.items.findIndex(p => p.id === over.id)
+    if (oldIndex === -1 || newIndex === -1) return
+    const reordered = arrayMove(data.items, oldIndex, newIndex)
+    const prev = data
+    setData({ ...data, items: reordered })
+    try {
+      await api.put<{ id: string; display_order: number }[]>(
+        `/client/${clientId}/timelines/${timelineFilter}/practices/reorder`,
+        { practice_ids: reordered.map(p => p.id) },
+      )
+    } catch {
+      setData(prev)
+      alert('Reorder failed. Please try again.')
+    }
+  }
+
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       <div>
@@ -134,9 +171,14 @@ function QaPracticesContent() {
         </div>
       ) : (
         <div className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
+          <DndContext sensors={dndSensors} collisionDetection={closestCenter}
+            onDragEnd={handleDragEnd}>
+          <SortableContext items={data.items.map(p => p.id)}
+            strategy={verticalListSortingStrategy}>
           <table className="w-full text-sm">
             <thead className="bg-slate-50 border-b border-slate-100">
               <tr>
+                {dragReorderEnabled && <th className="w-6 px-1"></th>}
                 <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide">Practice</th>
                 <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide hidden md:table-cell">Brand</th>
                 <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wide hidden lg:table-cell">Dosage</th>
@@ -147,7 +189,12 @@ function QaPracticesContent() {
             </thead>
             <tbody className="divide-y divide-slate-50">
               {data.items.map(p => (
-                <tr key={p.id} className="hover:bg-slate-50">
+                <SortableTr key={p.id} id={p.id} draggable={dragReorderEnabled}>
+                  {dragReorderEnabled && (
+                    <td className="w-6 px-1 align-middle">
+                      <DragHandle />
+                    </td>
+                  )}
                   <td className="px-5 py-3.5">
                     <span className="font-medium text-slate-800">
                       {p.l2_type || p.l1_type || p.l0_type}
@@ -177,10 +224,12 @@ function QaPracticesContent() {
                   <td className="px-5 py-3.5 text-slate-500 hidden sm:table-cell text-xs">
                     {p.crop_name_en || <span className="italic text-slate-400">agnostic</span>}
                   </td>
-                </tr>
+                </SortableTr>
               ))}
             </tbody>
           </table>
+          </SortableContext>
+          </DndContext>
         </div>
       )}
 
@@ -202,6 +251,53 @@ function QaPracticesContent() {
         </div>
       )}
     </div>
+  )
+}
+
+// ── Drag-and-drop row + handle (2026-12-21) ─────────────────────────────────
+type SortableListeners = Record<string, (event: unknown) => void> | undefined
+const SortableListenersContext = createContext<SortableListeners>(undefined)
+const useSortableListeners = () => useContext(SortableListenersContext)
+
+function SortableTr({
+  id, draggable, children,
+}: {
+  id: string
+  draggable: boolean
+  children: React.ReactNode
+}) {
+  const {
+    attributes, listeners, setNodeRef, transform, transition, isDragging,
+  } = useSortable({ id, disabled: !draggable })
+  const style: CSSProperties = draggable ? {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : 1,
+  } : {}
+  return (
+    <tr ref={setNodeRef} style={style} className="hover:bg-slate-50"
+      {...(draggable ? attributes : {})}>
+      <SortableListenersContext.Provider value={draggable ? (listeners as SortableListeners) : undefined}>
+        {children}
+      </SortableListenersContext.Provider>
+    </tr>
+  )
+}
+
+function DragHandle() {
+  const listeners = useSortableListeners()
+  return (
+    <button
+      type="button"
+      {...(listeners || {})}
+      className="text-slate-300 hover:text-slate-500 cursor-grab active:cursor-grabbing"
+      title="Drag to reorder"
+      aria-label="Drag to reorder this practice">
+      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+          d="M4 8h16M4 16h16" />
+      </svg>
+    </button>
   )
 }
 

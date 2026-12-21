@@ -1151,6 +1151,42 @@ export default function PackageDetailPage() {
     }
   }
 
+  // Drag-and-drop reorder for practices within a timeline (2026-12-21).
+  // Mirrors handleTimelineDragEnd: optimistic update + POST + rollback.
+  // AND / OR relations are untouched here — the PWA bundles group
+  // members at min(display_order) of the group, so free reorder in the
+  // portal still produces a coherent farmer-side render.
+  async function handlePracticeDragEnd(timelineId: string, event: DragEndEvent) {
+    if (!clientId) return
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+    const current = practiceMap[timelineId] || []
+    const oldIndex = current.findIndex(p => p.id === active.id)
+    const newIndex = current.findIndex(p => p.id === over.id)
+    if (oldIndex === -1 || newIndex === -1) return
+    const reordered = arrayMove(current, oldIndex, newIndex)
+    const prev = current
+    setPracticeMap(m => ({ ...m, [timelineId]: reordered }))
+    try {
+      const { data } = await api.put<{ id: string; display_order: number }[]>(
+        `/client/${clientId}/timelines/${timelineId}/practices/reorder`,
+        { practice_ids: reordered.map(p => p.id) },
+      )
+      // Server returned the canonical display_order — patch onto the
+      // optimistic list so a subsequent re-render / refetch converges.
+      const order = new Map(data.map(d => [d.id, d.display_order]))
+      setPracticeMap(m => ({
+        ...m,
+        [timelineId]: (m[timelineId] || []).map(p => ({
+          ...p, display_order: order.get(p.id) ?? p.display_order,
+        })).sort((a, b) => a.display_order - b.display_order),
+      }))
+    } catch {
+      setPracticeMap(m => ({ ...m, [timelineId]: prev }))
+      alert('Reorder failed. Please try again.')
+    }
+  }
+
   async function handleDeleteTimeline(tl: Timeline) {
     if (!confirm(`Delete timeline "${tl.name}"? All practices in it will also be deleted.`)) return
     try {
@@ -1747,14 +1783,20 @@ export default function PackageDetailPage() {
                     ) : practiceMap[tl.id].length === 0 ? (
                       <p className="text-xs text-slate-400">No practices in this timeline yet.</p>
                     ) : (
-                      practiceMap[tl.id].map(p => {
+                      <DndContext sensors={dndSensors} collisionDetection={closestCenter}
+                        onDragEnd={(e) => handlePracticeDragEnd(tl.id, e)}>
+                        <SortableContext items={(practiceMap[tl.id] || []).map(p => p.id)}
+                          strategy={verticalListSortingStrategy}>
+                      {practiceMap[tl.id].map(p => {
                         const isPExpanded = expandedPractice === p.id
                         const hasElements = (p.elements?.length || 0) > 0
                         return (
-                          <div key={p.id} className="border-b border-slate-50 last:border-0">
+                          <SortablePracticeRow key={p.id} id={p.id}>
+                          <div className="border-b border-slate-50 last:border-0">
                             <div
                               className="flex items-center gap-3 py-2 cursor-pointer hover:bg-slate-50 -mx-2 px-2 rounded"
                               onClick={() => setExpandedPractice(isPExpanded ? null : p.id)}>
+                              <PracticeDragHandle />
                               <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${L0_COLOUR[p.l0_type]}`}>{p.l0_type}</span>
                               <span className="text-sm text-slate-700 flex-1 min-w-0 truncate">
                                 {p.l2_type ? practiceShortLabel(p) : <span className="text-slate-400 italic">No sub-type</span>}
@@ -1836,8 +1878,11 @@ export default function PackageDetailPage() {
                               </div>
                             )}
                           </div>
+                          </SortablePracticeRow>
                         )
-                      })
+                      })}
+                        </SortableContext>
+                      </DndContext>
                     )}
                     {/* "+ Add Practice" menu (2026-12-11) — three
                         routes: Add Manually (existing Cosh-cascade
@@ -3266,6 +3311,53 @@ function TimelineDragHandle() {
       title="Drag to reorder"
       aria-label="Drag to reorder this timeline">
       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+          d="M4 8h16M4 16h16" />
+      </svg>
+    </button>
+  )
+}
+
+// ── Drag-and-drop Practice reorder (2026-12-21) ─────────────────────────────
+// Same pattern as SortableTimelineCard — a dedicated drag handle lives
+// inside the practice row (left of the L0 chip), listeners threaded via
+// context so the dense row JSX doesn't need prop-threading.
+const PracticeDragHandleContext = createContext<DragListeners>(undefined)
+
+function SortablePracticeRow({
+  id, children,
+}: {
+  id: string
+  children: ReactNode
+}) {
+  const {
+    attributes, listeners, setNodeRef, transform, transition, isDragging,
+  } = useSortable({ id })
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : 1,
+  }
+  return (
+    <div ref={setNodeRef} style={style} {...attributes}>
+      <PracticeDragHandleContext.Provider value={listeners as DragListeners}>
+        {children}
+      </PracticeDragHandleContext.Provider>
+    </div>
+  )
+}
+
+function PracticeDragHandle() {
+  const listeners = useContext(PracticeDragHandleContext)
+  return (
+    <button
+      type="button"
+      {...(listeners || {})}
+      onClick={e => e.stopPropagation()}  // row's onClick toggles expand
+      className="text-slate-300 hover:text-slate-500 cursor-grab active:cursor-grabbing -ml-1"
+      title="Drag to reorder"
+      aria-label="Drag to reorder this practice">
+      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
           d="M4 8h16M4 16h16" />
       </svg>
