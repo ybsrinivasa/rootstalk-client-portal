@@ -38,10 +38,15 @@ api.interceptors.response.use(
         // /onboarding/[token] page is intentionally public — its
         // own .catch() handles failures (empty-list fallback for the
         // org-type checklist). Don't hijack it with a hard redirect.
+        //
+        // 2026-12-22 — read short_name from rt_cp_user.client_short_name
+        // (authoritative — set by /auth/me from JWT claim) NOT from
+        // rt_cp_client.short_name (only populated by pre-login branding
+        // fetch; logged-in users don't reliably have it).
         let target = '/login'
         try {
-          const cached = JSON.parse(localStorage.getItem('rt_cp_client') || 'null') as { short_name?: string } | null
-          if (cached?.short_name) target = `/login/${cached.short_name}`
+          const u = JSON.parse(localStorage.getItem('rt_cp_user') || 'null') as { client_short_name?: string | null } | null
+          if (u?.client_short_name) target = `/login/${u.client_short_name}`
         } catch { /* fall through to generic /login */ }
         localStorage.removeItem('rt_cp_token')
         localStorage.removeItem('rt_cp_user')

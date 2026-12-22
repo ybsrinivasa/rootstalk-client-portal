@@ -206,12 +206,18 @@ export function logout(): void {
   // 2026-05-18: "When a Client User signs out, he doesn't stay
   // with his company URL. It helps to stay with his company URL
   // only."
+  //
+  // 2026-12-22 — read from rt_cp_user.client_short_name, NOT
+  // rt_cp_client.short_name. rt_cp_client is only populated by the
+  // pre-login branding fetch; logged-in users don't reliably have it
+  // (reproduced: YB report of logout landing on generic /login). The
+  // user payload from /auth/me carries client_short_name authoritatively
+  // from the JWT claim — matches what installCrossTabLogout uses at
+  // line 257.
   let target = '/login'
   try {
-    const cached = JSON.parse(localStorage.getItem('rt_cp_client') || 'null') as { short_name?: string } | null
-    if (cached?.short_name) {
-      target = `/login/${cached.short_name}`
-    }
+    const u = JSON.parse(localStorage.getItem('rt_cp_user') || 'null') as CPUserWithClient | null
+    if (u?.client_short_name) target = `/login/${u.client_short_name}`
   } catch { /* fall through to generic /login */ }
   localStorage.removeItem('rt_cp_token')
   localStorage.removeItem('rt_cp_user')
