@@ -136,13 +136,36 @@ export interface SessionChangeEvent {
   user_id: string | null
   client_id: string | null
   at: number
+  // 2026-12-22 — tab-id stamp so the receiver can skip events it
+  // originated itself. Without this the logout flow races: the
+  // originating tab's own cross-tab listener fires (per MDN,
+  // BroadcastChannel delivers across instances in the same origin
+  // regardless of which tab) after storage was cleared, reads a
+  // null rt_cp_user, and hijacks window.location.href to the
+  // generic /login — clobbering the tenant-branded redirect the
+  // logout function just set up.
+  from_tab: string
 }
 
-function broadcastSessionChange(evt: SessionChangeEvent): void {
+// Unique per tab, stable across the tab's lifetime. Module-scoped so
+// every call site in this tab shares the same value.
+let _tabId: string | null = null
+function getTabId(): string {
+  if (_tabId) return _tabId
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    _tabId = crypto.randomUUID()
+  } else {
+    _tabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2)}`
+  }
+  return _tabId
+}
+
+function broadcastSessionChange(evt: Omit<SessionChangeEvent, 'from_tab'>): void {
   if (typeof window === 'undefined') return
+  const stamped: SessionChangeEvent = { ...evt, from_tab: getTabId() }
   try {
     const bc = new BroadcastChannel(CROSS_TAB_CHANNEL)
-    bc.postMessage(evt)
+    bc.postMessage(stamped)
     bc.close()
   } catch {
     // BroadcastChannel missing / disabled — fall through to the
@@ -150,7 +173,7 @@ function broadcastSessionChange(evt: SessionChangeEvent): void {
     // supports.
   }
   try {
-    localStorage.setItem(CROSS_TAB_STORAGE_PING, JSON.stringify(evt))
+    localStorage.setItem(CROSS_TAB_STORAGE_PING, JSON.stringify(stamped))
   } catch { /* quota / privacy mode — can't help it */ }
 }
 
@@ -250,6 +273,12 @@ export function installCrossTabLogout(
   if (isCoachView()) return () => undefined   // coach-view uses per-tab sessionStorage; no cross-tab leak possible
 
   function handle(evt: SessionChangeEvent): void {
+    // 2026-12-22 — skip events this tab originated. Logout's own
+    // broadcast reaches its sibling-BroadcastChannel instance in the
+    // same tab (per MDN), racing with window.location.href. Without
+    // this guard, the handler reads an already-cleared rt_cp_user
+    // and hijacks the explicit-logout redirect to the generic /login.
+    if (evt.from_tab && evt.from_tab === getTabId()) return
     const my = currentUserIdResolver()
     // No current user → nothing to protect.
     if (!my) return
