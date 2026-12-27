@@ -247,14 +247,25 @@ interface Props {
    *  always shows the existing row's L0 so old data can be cleaned
    *  up; only the create flow is gated. */
   hiddenL0Types?: string[]
+  /** 2026-12-27 — When opening in 'create' mode from the AI drafter,
+   *  pre-populate the L0/L1/L2 cascade + elementValues from the drafter's
+   *  guess. CM fills any missing mandatory fields and saves normally.
+   *  Ignored in 'edit' mode (existingPractice wins). */
+  prefill?: {
+    l0: string
+    l1: string
+    l2: string
+    elementValues: Record<string, string>
+    frequency_days?: number | null
+  }
   onClose: () => void
-  onSaved: () => void
+  onSaved: (createdId?: string) => void
 }
 
 export function PracticeFormModal({
   open, mode, timelineId, contextSubtitle, timelineWindow, cropCoshId,
   areaOrPlant, existingPractice, pipe, usedCommonNames, hiddenL0Types,
-  onClose, onSaved,
+  prefill, onClose, onSaved,
 }: Props) {
   const endpoints = practiceEndpoints(pipe)
 
@@ -309,6 +320,19 @@ export function PracticeFormModal({
         is_special_input: existingPractice.is_special_input,
         is_brand_locked: !!existingPractice.is_brand_locked,
       })
+    } else if (prefill) {
+      // 2026-12-27 — AI-drafter prefill. Seed cascade from Claude's
+      // picks. elementValues seed in a later effect after l2Spec loads
+      // (the spec arrival drives the per-element input render).
+      setPracticeForm({
+        l0_type: prefill.l0,
+        l1_type: prefill.l1,
+        l2_type: prefill.l2,
+        display_order: '0',
+        is_special_input: false, is_brand_locked: false,
+      })
+      setL2Spec([]); setElementValues({}); setOptionsByField({})
+      setL2Meta({ is_special_input: false, frequency_based: false })
     } else {
       // Pick the first non-hidden L0 from the loaded taxonomy as the
       // create-mode default. Falls back to 'INPUT' when taxonomy
@@ -327,6 +351,28 @@ export function PracticeFormModal({
     setError('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, existingPractice, taxonomy.length, (hiddenL0Types || []).join(',')])
+
+  // 2026-12-27 — AI drafter prefill seeding: once L2 spec loads in
+  // create-mode with prefill, inject the drafter's extracted values
+  // into elementValues for fields the spec exposes (ignore any field
+  // Claude emitted that the L2 doesn't accept). Also inject
+  // frequency_days as the matching *_INTERVAL element value.
+  useEffect(() => {
+    if (!open || !prefill || mode === 'edit' || l2Spec.length === 0) return
+    const next: Record<string, string> = {}
+    const specNames = new Set(l2Spec.map(f => f.name))
+    for (const [name, value] of Object.entries(prefill.elementValues)) {
+      if (specNames.has(name) && value) next[name] = value
+    }
+    if (typeof prefill.frequency_days === 'number') {
+      const interval = l2Spec.find(f => f.name.endsWith('_INTERVAL'))
+      if (interval && !next[interval.name]) {
+        next[interval.name] = String(prefill.frequency_days)
+      }
+    }
+    setElementValues(prev => ({ ...prev, ...next }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, prefill, l2Spec.length, mode])
 
   const currentL0 = taxonomy.find(l0 => l0.id === practiceForm.l0_type)
   const currentL1 = currentL0?.l1.find(l1 => l1.id === practiceForm.l1_type)
@@ -717,12 +763,14 @@ export function PracticeFormModal({
   ) {
     if (!saving) setSaving(true)
     try {
+      let createdId: string | undefined
       if (mode === 'edit' && existingPractice) {
         await api.put(endpoints.update(timelineId, existingPractice.id), body)
       } else {
-        await api.post(endpoints.create(timelineId), body)
+        const { data } = await api.post<{ id: string }>(endpoints.create(timelineId), body)
+        createdId = data?.id
       }
-      onSaved()
+      onSaved(createdId)
       onClose()
     } catch (err: unknown) {
       setError(extractErrorMessage(err, mode === 'edit' ? 'Failed to update practice.' : 'Failed to add practice.'))

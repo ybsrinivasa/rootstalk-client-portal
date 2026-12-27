@@ -6,6 +6,7 @@ import { canPublishAdvisory, getClient, getUser } from '@/lib/auth'
 import PackageCalendar from '@/components/cca/PackageCalendar'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
 import { RelationsSection } from '@/components/advisory-authoring/RelationsSection'
+import { TimelineDraftPanel } from '@/components/advisory-authoring/TimelineDraftPanel'
 import { CQsSection } from '@/components/advisory-authoring/CQsSection'
 import { useReadOnlyGuard } from '@/components/advisory-authoring/ReadOnlyGuard'
 import { VersionHistorySection, type LineageRow as SharedLineageRow } from '@/components/advisory-authoring/LineageSection'
@@ -431,6 +432,10 @@ export default function PackageDetailPage() {
   // labels + gate eligibility without a parallel fetch. Mirror of
   // the SA Global CCA pattern (Batch 39P-b2/c).
   const [relationsByTimeline, setRelationsByTimeline] = useState<Record<string, unknown[]>>({})
+  // 2026-12-27 — bump to force RelationsSection + CQsSection to re-fetch
+  // after TimelineDraftPanel's Save-all persists relations/CQs those
+  // sections didn't POST themselves.
+  const [reloadNonce, setReloadNonce] = useState(0)
 
   // Package authors (Subject Experts of this company credited on
   // the package). Backend at PUT /packages/{pkg}/authors does the
@@ -1937,6 +1942,27 @@ export default function PackageDetailPage() {
                       )}
                     </div>
 
+                    {/* 2026-12-27 — Paragraph-to-N-practices AI drafter.
+                        Lives below the "+ Add Practice" menu; expands
+                        when timeline is empty, collapses to a slim
+                        "Add more from a description" bar when timeline
+                        has practices. Save-all orchestrates practices
+                        → relations → CQs → bindings in 4 waves. */}
+                    <TimelineDraftPanel
+                      timelineId={tl.id}
+                      cropCoshId={pkg?.crop_cosh_id || null}
+                      pipe={{
+                        pipe: 'CCA_CLIENT',
+                        clientId: clientId || '',
+                        parentId: packageId,
+                      }}
+                      startCollapsed={(practiceMap[tl.id] || []).length > 0}
+                      onSaveComplete={() => {
+                        loadPractices(tl.id)
+                        setReloadNonce(n => n + 1)
+                      }}
+                    />
+
                     {/* Relations — shared component with SA Global CCA
                         (Batch N1, 2026-05-18). Same UX, only the
                         endpoints URLs differ (/client/{cid}/... vs
@@ -1962,6 +1988,7 @@ export default function PackageDetailPage() {
                         clientId: clientId || '',
                         parentId: packageId,
                       }}
+                      reloadKey={reloadNonce}
                       onRelationsChange={(tid, rels) =>
                         setRelationsByTimeline(m => ({ ...m, [tid]: rels }))
                       }
@@ -1992,6 +2019,7 @@ export default function PackageDetailPage() {
                         clientId: clientId || '',
                         parentId: packageId,
                       }}
+                      reloadKey={reloadNonce}
                     />
                   </div>
                 )}

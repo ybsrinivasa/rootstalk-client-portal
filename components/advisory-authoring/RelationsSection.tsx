@@ -93,10 +93,13 @@ interface Props {
    *  `relationsByTimeline` map for downstream features (e.g., CQ
    *  attachment-label lookup) without re-fetching themselves. */
   onRelationsChange?: (timelineId: string, relations: RelationOut[]) => void
+  /** 2026-12-27 — bump to force re-fetch (e.g. after the AI drafter's
+   *  Save-all persisted a relation this section didn't POST itself). */
+  reloadKey?: number
 }
 
 export function RelationsSection({
-  timelineId, timelineName, practices, pipe, onRelationsChange,
+  timelineId, timelineName, practices, pipe, onRelationsChange, reloadKey,
 }: Props) {
   const endpoints = relationEndpoints(pipe)
 
@@ -123,7 +126,7 @@ export function RelationsSection({
     }
   }
 
-  useEffect(() => { loadRelations() }, [timelineId])
+  useEffect(() => { loadRelations() }, [timelineId, reloadKey])
 
   // ── Pure helpers (preserved from CCA's inline implementation) ────────
 

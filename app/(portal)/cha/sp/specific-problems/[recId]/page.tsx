@@ -6,6 +6,7 @@ import api from '@/lib/api'
 import { extractErrorMessage } from '@/lib/errors'
 import { canPublishAdvisory, getClient, getUser } from '@/lib/auth'
 import { PracticeFormModal, type ExistingPractice } from '@/components/advisory-authoring/PracticeFormModal'
+import { TimelineDraftPanel } from '@/components/advisory-authoring/TimelineDraftPanel'
 import {
   AddFromLabelClaimModal, AddFromAdvisoryLibraryModal,
 } from '@/components/advisory-authoring/InTimelineLibraryModals'
@@ -219,6 +220,9 @@ export default function SpDetailPage() {
   const [hasLcForCrop, setHasLcForCrop] = useState<boolean | null>(null)
   // Relations mirror — feeds CQsSection. Same pattern as N1.
   const [relationsByTimeline, setRelationsByTimeline] = useState<Record<string, unknown[]>>({})
+  // 2026-12-27 — bump to force RelationsSection + CQsSection to re-fetch
+  // after TimelineDraftPanel's Save-all persists relations/CQs.
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [editingPractice, setEditingPractice] = useState<{ timelineId: string; practice: Practice } | null>(null)
 
   // Publish
@@ -1099,6 +1103,24 @@ export default function SpDetailPage() {
                       )}
                     </div>
 
+                    {/* 2026-12-27 — AI drafter (paragraph → N practices
+                        + relations + CQs). Mounts below "+ Add Practice"
+                        menu; collapsed when timeline has practices. */}
+                    <TimelineDraftPanel
+                      timelineId={tl.id}
+                      cropCoshId={sp?.crop_cosh_id || null}
+                      pipe={{
+                        pipe: 'SP_CLIENT',
+                        clientId: clientId || '',
+                        parentId: recId,
+                      }}
+                      startCollapsed={(practiceMap[tl.id] || []).length > 0}
+                      onSaveComplete={() => {
+                        loadPractices(tl.id)
+                        setReloadNonce(n => n + 1)
+                      }}
+                    />
+
                     {/* Relations + CQs — shared with CA-CCA (Batch N2). */}
                     <RelationsSection
                       timelineId={tl.id}
@@ -1120,6 +1142,7 @@ export default function SpDetailPage() {
                         clientId: clientId || '',
                         parentId: recId,
                       }}
+                      reloadKey={reloadNonce}
                       onRelationsChange={(tid, rels) =>
                         setRelationsByTimeline(m => ({ ...m, [tid]: rels }))
                       }
@@ -1146,6 +1169,7 @@ export default function SpDetailPage() {
                         clientId: clientId || '',
                         parentId: recId,
                       }}
+                      reloadKey={reloadNonce}
                     />
                   </div>
                 )}
