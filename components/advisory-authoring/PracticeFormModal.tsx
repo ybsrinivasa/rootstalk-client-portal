@@ -435,6 +435,76 @@ export function PracticeFormModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, prefill, l2Spec.length, mode, optionsByField])
 
+  // 2026-12-28 — Option B: pre-save Brand List lookup. When CN+Form+AI
+  // are all cosh-resolved and BRAND_NAME is still empty, POST to
+  // /client/{cid}/brand-list/match-triplet. If exactly 1 match comes
+  // back from Own/Recommended/Cosh (server applies the same rules as
+  // save-time auto-attach), pre-fill BRAND_NAME + MANUFACTURER and
+  // render a chip so CM knows the system picked it from the library.
+  // Zero or multiple matches → stays silent (match-triplet returns
+  // match_count 0 or N; modal leaves slots blank as before).
+  //
+  // Runs for create-mode only (edit mode respects the saved brand).
+  // No-op for L2s without brand flow (NPK Dosages etc.) — endpoint
+  // returns match_count=0 in that case.
+  const [brandSuggestion, setBrandSuggestion] = useState<{
+    source: 'OWN' | 'RECOMMENDED' | 'COSH'
+    name: string
+  } | null>(null)
+  useEffect(() => {
+    if (!open || mode === 'edit') return
+    const cn = elementValues['COMMON_NAME']
+    const ai = elementValues['AI_CONCENTRATION']
+    const form = elementValues['FORMULATION']
+    const brand = elementValues['BRAND_NAME']
+    if (!cn) return
+    if (brand) return  // SE picked or already resolved — don't override
+    // Fire the lookup. AI/Form may legitimately be absent on some L2s;
+    // server-side l2_requires() enforces per-L2 need.
+    const ctrl = new AbortController()
+    api.post<{
+      match_count: number
+      brand_cosh_id?: string
+      brand_name?: string
+      manufacturer_cosh_id?: string
+      manufacturer_name?: string
+      source?: 'OWN' | 'RECOMMENDED' | 'COSH'
+    }>(
+      `/client/${pipe.clientId}/brand-list/match-triplet`,
+      {
+        l2_type: practiceForm.l2_type,
+        common_name_cosh_id: cn,
+        ai_concentration_cosh_id: ai || null,
+        formulation_cosh_id: form || null,
+      },
+      { signal: ctrl.signal },
+    ).then(r => {
+      const d = r.data
+      if (d.match_count === 1 && d.brand_cosh_id && d.manufacturer_cosh_id) {
+        setElementValues(prev => ({
+          ...prev,
+          BRAND_NAME: d.brand_cosh_id!,
+          MANUFACTURER: d.manufacturer_cosh_id!,
+        }))
+        setBrandSuggestion({
+          source: d.source || 'COSH',
+          name: d.brand_name || '',
+        })
+      } else {
+        setBrandSuggestion(null)
+      }
+    }).catch(() => {
+      setBrandSuggestion(null)
+    })
+    return () => ctrl.abort()
+  }, [
+    open, mode, pipe.clientId, practiceForm.l2_type,
+    elementValues['COMMON_NAME'],
+    elementValues['AI_CONCENTRATION'],
+    elementValues['FORMULATION'],
+    elementValues['BRAND_NAME'],
+  ])
+
   const currentL0 = taxonomy.find(l0 => l0.id === practiceForm.l0_type)
   const currentL1 = currentL0?.l1.find(l1 => l1.id === practiceForm.l1_type)
 
@@ -1015,6 +1085,17 @@ export function PracticeFormModal({
                 // the blank dropdown so CM knows what the paragraph said.
                 const aiHint = prefill?.elementHints?.[field.name]
                 const showAiHint = !!aiHint && !value
+                // 2026-12-28 — Brand List suggestion chip: when the
+                // triplet-match pre-filled BRAND_NAME from the client's
+                // Own / Recommended / Cosh library, render a source badge
+                // next to the Brand label so CM knows the system picked it.
+                const showBrandSuggestion =
+                  field.name === 'BRAND_NAME' && !!brandSuggestion && !!value
+                const brandSourceLabel: Record<string, string> = {
+                  OWN: 'Own Brands',
+                  RECOMMENDED: 'Recommended Brands',
+                  COSH: 'Cosh catalog',
+                }
                 return (
                   <div key={field.name}>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1026,6 +1107,12 @@ export function PracticeFormModal({
                       {showAiHint && (
                         <span className="ml-2 text-[10px] text-indigo-600 font-normal">
                           ✨ Suggested: <span className="font-medium">{aiHint}</span>
+                        </span>
+                      )}
+                      {showBrandSuggestion && brandSuggestion && (
+                        <span className="ml-2 text-[10px] text-emerald-700 font-normal">
+                          ✨ Suggested from {brandSourceLabel[brandSuggestion.source] || 'Brand List'}:{' '}
+                          <span className="font-medium">{brandSuggestion.name}</span>
                         </span>
                       )}
                     </label>
