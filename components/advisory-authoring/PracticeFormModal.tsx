@@ -19,7 +19,7 @@
 // 39H / 39I-a) — the prop shape and URL plumbing are the only
 // material changes.
 
-import { useEffect, useState, FormEvent } from 'react'
+import { useEffect, useRef, useState, FormEvent } from 'react'
 import api from '@/lib/api'
 import { extractErrorMessage } from '@/lib/errors'
 import { practiceEndpoints, type PipeContext } from '@/lib/advisory-pipe'
@@ -250,12 +250,21 @@ interface Props {
   /** 2026-12-27 — When opening in 'create' mode from the AI drafter,
    *  pre-populate the L0/L1/L2 cascade + elementValues from the drafter's
    *  guess. CM fills any missing mandatory fields and saves normally.
-   *  Ignored in 'edit' mode (existingPractice wins). */
+   *  Ignored in 'edit' mode (existingPractice wins).
+   *
+   *  2026-12-28 — `elementHints` carries raw strings the AI extracted
+   *  but couldn't resolve to a cosh_ref (typically cascade fields
+   *  FORMULATION / AI_CONCENTRATION / BRAND_NAME / MANUFACTURER where
+   *  resolution needs COMMON_NAME first). Rendered as a small
+   *  "✨ Suggested: WP" chip next to the blank dropdown. If the cascade
+   *  options later load with exactly one matching option, auto-select
+   *  it (no extra CM click). Ported from SA commits 52f0f00 + 538ec8b. */
   prefill?: {
     l0: string
     l1: string
     l2: string
     elementValues: Record<string, string>
+    elementHints?: Record<string, string>
     frequency_days?: number | null
   }
   onClose: () => void
@@ -309,8 +318,21 @@ export function PracticeFormModal({
   }, [])
 
   // Reset / seed form when modal opens.
+  // 2026-12-28 — Ref-guard against a race where the taxonomy GET
+  // resolves AFTER the L2 spec GET has already populated. The
+  // taxonomy.length dep tick re-fires this effect, which clears the
+  // just-loaded l2Spec; the L2 spec fetch doesn't re-fire because
+  // l2_type didn't actually change (same-value setState skips).
+  // Result: modal opens intermittently with no element fields. Ported
+  // from SA commit c00a231 after agri-team pilot repro on 2026-12-28.
+  const initializedForOpenRef = useRef(false)
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initializedForOpenRef.current = false
+      return
+    }
+    if (initializedForOpenRef.current) return
+    initializedForOpenRef.current = true
     if (mode === 'edit' && existingPractice) {
       setPracticeForm({
         l0_type: existingPractice.l0_type,
@@ -373,6 +395,45 @@ export function PracticeFormModal({
     setElementValues(prev => ({ ...prev, ...next }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, prefill, l2Spec.length, mode])
+
+  // 2026-12-28 — matchOption + cascade-hint auto-select (ported from SA
+  // commits 52f0f00 + 538ec8b). When cascade options load AFTER prefill
+  // seeding (FORMULATION / AI_CONCENTRATION / BRAND_NAME / MANUFACTURER
+  // depend on COMMON_NAME resolving first), try to match the AI's raw
+  // hint against the newly-loaded options. Exact case-insensitive
+  // first; then bidirectional contains; require exactly one match.
+  function matchOption(options: CoshOption[] | undefined, extracted: string): string | null {
+    if (!options || !extracted) return null
+    const needle = extracted.trim().toLowerCase()
+    if (!needle) return null
+    const exact = options.filter(o => (o.name || '').trim().toLowerCase() === needle)
+    if (exact.length === 1) return exact[0].cosh_id
+    if (exact.length > 1) return null
+    const contains = options.filter(o => {
+      const hay = (o.name || '').trim().toLowerCase()
+      return hay.includes(needle) || needle.includes(hay)
+    })
+    if (contains.length === 1) return contains[0].cosh_id
+    return null
+  }
+
+  useEffect(() => {
+    if (!open || !prefill?.elementHints || mode === 'edit' || l2Spec.length === 0) return
+    const hints = prefill.elementHints
+    const nextFills: Record<string, string> = {}
+    for (const [name, hint] of Object.entries(hints)) {
+      if (!hint) continue
+      if (elementValues[name]) continue  // already filled (user picked or seeded)
+      const opts = optionsByField[name]
+      if (!opts || opts.length === 0) continue
+      const matched = matchOption(opts, hint)
+      if (matched) nextFills[name] = matched
+    }
+    if (Object.keys(nextFills).length > 0) {
+      setElementValues(prev => ({ ...prev, ...nextFills }))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, prefill, l2Spec.length, mode, optionsByField])
 
   const currentL0 = taxonomy.find(l0 => l0.id === practiceForm.l0_type)
   const currentL1 = currentL0?.l1.find(l1 => l1.id === practiceForm.l1_type)
@@ -948,6 +1009,12 @@ export function PracticeFormModal({
                 const isCnGated = field.name === 'COMMON_NAME'
                   && (practiceForm.l1_type === 'PESTICIDE' || practiceForm.l1_type === 'FERTILIZER')
                   && usedCommonNames !== undefined
+                // 2026-12-28 — ✨ Suggested chip: when AI extracted a raw
+                // string for a cascade field but couldn't resolve it
+                // (needs COMMON_NAME first), surface the hint next to
+                // the blank dropdown so CM knows what the paragraph said.
+                const aiHint = prefill?.elementHints?.[field.name]
+                const showAiHint = !!aiHint && !value
                 return (
                   <div key={field.name}>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -956,6 +1023,11 @@ export function PracticeFormModal({
                       <span className="text-[10px] text-slate-400 font-normal">
                         {coshHint(field.source)}
                       </span>
+                      {showAiHint && (
+                        <span className="ml-2 text-[10px] text-indigo-600 font-normal">
+                          ✨ Suggested: <span className="font-medium">{aiHint}</span>
+                        </span>
+                      )}
                     </label>
                     {variant === 'select' ? (
                       <select value={value}

@@ -875,9 +875,7 @@ export function TimelineDraftPanel({
               l1: d.l1,
               l2: d.l2,
               elementValues: draftToPrefillElementValues(d),
-              // elementHints + cascade auto-select are v2.5 SA-only for
-              // now; CA PracticeFormModal doesn't support them yet.
-              // Dropping cleanly — CM picks cascade fields manually.
+              elementHints: draftToPrefillElementHints(d),
               frequency_days: draftFrequencyDays(d),
             }}
             onClose={() => setEditingIdx(null)}
