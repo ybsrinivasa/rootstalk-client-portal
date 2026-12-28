@@ -417,23 +417,75 @@ export function PracticeFormModal({
     return null
   }
 
+  // 2026-12-28 PM — combo AI_CONCENTRATION sum helpers (mirror of backend
+  // _sum_combo_percent_parts + _cn_variant_ai_sum). Cosh stores combo AI
+  // concentrations as the SUM of components (e.g. "Famoxadone 16.6% +
+  // Cymoxanil 22.1% SC" → AI option "38.7"). When the hint matches no
+  // dropdown option, fall back to sum-of-parts; and if the resolved CN
+  // itself is a variant with embedded percentages, prefer the CN-name sum
+  // over SE's raw (handles SE typos like "21.1" when the variant is 22.1).
+  function sumComboParts(raw: string): number | null {
+    if (!raw) return null
+    const parts = raw.split(/[+/]/)
+    if (parts.length < 2) return null
+    let total = 0
+    for (const p of parts) {
+      const cleaned = p.trim().replace(/%$/, '').trim()
+      if (!cleaned) return null
+      const n = parseFloat(cleaned)
+      if (Number.isNaN(n)) return null
+      total += n
+    }
+    return total
+  }
+
+  function cnVariantAiSum(cnLabel: string | undefined): number | null {
+    if (!cnLabel || !cnLabel.includes('+')) return null
+    const nums = cnLabel.match(/\d+(?:\.\d+)?/g)
+    if (!nums || nums.length < 2) return null
+    const a = parseFloat(nums[0]); const b = parseFloat(nums[1])
+    if (Number.isNaN(a) || Number.isNaN(b)) return null
+    return a + b
+  }
+
   useEffect(() => {
     if (!open || !prefill?.elementHints || mode === 'edit' || l2Spec.length === 0) return
     const hints = prefill.elementHints
     const nextFills: Record<string, string> = {}
+    // Resolve CN label (if CN is picked) for AI CN-name sum fallback.
+    const cnValue = elementValues['COMMON_NAME']
+    const cnOpts = optionsByField['COMMON_NAME']
+    const cnLabel = cnValue && cnOpts
+      ? cnOpts.find(o => o.cosh_id === cnValue)?.name
+      : undefined
     for (const [name, hint] of Object.entries(hints)) {
       if (!hint) continue
       if (elementValues[name]) continue  // already filled (user picked or seeded)
       const opts = optionsByField[name]
       if (!opts || opts.length === 0) continue
       const matched = matchOption(opts, hint)
-      if (matched) nextFills[name] = matched
+      if (matched) { nextFills[name] = matched; continue }
+      // AI_CONCENTRATION combo fallback: try CN-name sum first (authoritative
+      // for the picked variant), then SE-raw sum. Mirrors backend
+      // _resolve_cascade_hints logic.
+      if (name === 'AI_CONCENTRATION') {
+        const candidates: number[] = []
+        const cnSum = cnVariantAiSum(cnLabel)
+        if (cnSum !== null) candidates.push(cnSum)
+        const rawSum = sumComboParts(hint)
+        if (rawSum !== null && !candidates.includes(rawSum)) candidates.push(rawSum)
+        for (const s of candidates) {
+          const sumStr = Number.isInteger(s) ? String(s) : String(s)
+          const sumMatched = matchOption(opts, sumStr)
+          if (sumMatched) { nextFills[name] = sumMatched; break }
+        }
+      }
     }
     if (Object.keys(nextFills).length > 0) {
       setElementValues(prev => ({ ...prev, ...nextFills }))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, prefill, l2Spec.length, mode, optionsByField])
+  }, [open, prefill, l2Spec.length, mode, optionsByField, elementValues['COMMON_NAME']])
 
   // 2026-12-28 — Option B: pre-save Brand List lookup. When CN+Form+AI
   // are all cosh-resolved and BRAND_NAME is still empty, POST to
