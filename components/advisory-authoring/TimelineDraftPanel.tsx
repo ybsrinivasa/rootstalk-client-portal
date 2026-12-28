@@ -330,9 +330,15 @@ export function TimelineDraftPanel({
           const n = parseInt(ev.value, 10)
           if (!Number.isNaN(n)) frequency_days = n
         }
+      } else if (ev.hint) {
+        // 2026-12-28 — cascade-field hints (FORMULATION, AI_CONCENTRATION,
+        // BRAND_NAME, MANUFACTURER) go through as value strings; backend's
+        // _resolve_cascade_hints (l2_element_validator.py) swaps them to
+        // cosh_refs via matchOption before validation. If the backend can't
+        // resolve (0 or 2+ matches), validation returns MISSING_MANDATORY
+        // and the CM Edits the draft to pick manually from the cascade.
+        elements.push({ element_type: name, value: ev.hint })
       }
-      // ev with only `hint` → dropdown field Claude couldn't resolve;
-      // omit from save (would fail validation anyway). CM fills via Edit.
     }
     return {
       l0_type: d.l0,
