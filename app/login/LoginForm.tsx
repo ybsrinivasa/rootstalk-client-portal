@@ -297,9 +297,11 @@ export default function LoginForm({ initialShortName }: LoginFormProps) {
                 <form onSubmit={handleLogin} className="space-y-4">
                   <input type="email" value={email} onChange={e => setEmail(e.target.value)}
                     required autoFocus placeholder="you@company.com"
+                    name="email" autoComplete="email"
                     className={inputCls} />
                   <input type="password" value={password} onChange={e => setPassword(e.target.value)}
                     required placeholder="Password"
+                    name="password" autoComplete="current-password"
                     className={inputCls} />
                   {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">{error}</div>}
                   <button type="submit" disabled={loading}
@@ -318,6 +320,7 @@ export default function LoginForm({ initialShortName }: LoginFormProps) {
                 <form onSubmit={sendOtp} className="space-y-4">
                   <input type="email" value={email} onChange={e => setEmail(e.target.value)}
                     required autoFocus placeholder="your registered email"
+                    name="email" autoComplete="email"
                     className={inputCls} />
                   {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">{error}</div>}
                   <button type="submit" disabled={loading}
@@ -333,6 +336,7 @@ export default function LoginForm({ initialShortName }: LoginFormProps) {
                   {info && <div className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-4 py-2">{info}</div>}
                   <input value={otpCode} onChange={e => setOtpCode(e.target.value)}
                     required autoFocus maxLength={6} placeholder="6-digit code"
+                    inputMode="numeric" autoComplete="one-time-code"
                     className={`${inputCls} font-mono text-center tracking-widest`} />
                   {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">{error}</div>}
                   <button type="submit" disabled={loading}
@@ -355,6 +359,7 @@ export default function LoginForm({ initialShortName }: LoginFormProps) {
                 <form onSubmit={sendForgotOtp} className="space-y-4 mt-4">
                   <input type="email" value={email} onChange={e => setEmail(e.target.value)}
                     required autoFocus placeholder="your registered email"
+                    name="email" autoComplete="email"
                     className={inputCls} />
                   {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">{error}</div>}
                   <button type="submit" disabled={loading}
@@ -370,9 +375,11 @@ export default function LoginForm({ initialShortName }: LoginFormProps) {
                   {info && <div className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-4 py-2">{info}</div>}
                   <input value={forgotOtp} onChange={e => setForgotOtp(e.target.value)}
                     required autoFocus maxLength={6} placeholder="6-digit reset code"
+                    inputMode="numeric" autoComplete="one-time-code"
                     className={`${inputCls} font-mono text-center tracking-widest`} />
                   <input type="password" value={forgotNew} onChange={e => setForgotNew(e.target.value)}
                     required placeholder="New password (min 8 chars)"
+                    autoComplete="new-password"
                     className={inputCls} />
                   {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2">{error}</div>}
                   <button type="submit" disabled={loading}

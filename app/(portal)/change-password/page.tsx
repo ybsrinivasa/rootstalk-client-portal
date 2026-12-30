@@ -47,6 +47,8 @@ export default function ChangePasswordPage() {
                 value={(form as Record<string, string>)[key]}
                 onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))}
                 required
+                name={key}
+                autoComplete={key === 'current_password' ? 'current-password' : 'new-password'}
                 className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-green-500" />
             </div>
           ))}
